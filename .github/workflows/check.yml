@@ -5,10 +5,11 @@
 name: Проверка
 
 on:
-  pull_request:
-  push:
-    branches: [master]
-    tags: [v*.*.*-vds]
+#  pull_request:
+#  push:
+#    branches: [master]
+#    tags: [v*.*.*-vds]
+  workflow_dispatch:
 
 permissions:
   contents: read

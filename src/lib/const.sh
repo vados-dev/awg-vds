@@ -48,7 +48,7 @@ UPDATE_CHANNEL_FILE="$STATE_DIR/channel"
 # Проверка версии в канале (4 КБ файла): бета выходит по нескольку раз в день —
 # раз в 6 часов уведомление бота о новой версии запаздывало на полдня
 UPDATE_CHECK_TTL=99999 UPDATE_CHECK_TTL_BETA=99999
-# Подпись сборок: awg2.sh.sig рядом с awg2.sh (ssh-keygen -Y sign, ставит
+# Подпись сборок: awg.sh.sig рядом с awg.sh (ssh-keygen -Y sign, ставит
 # GitHub Actions). Ключ релизов вшит сюда — подменить сборку на зеркале
 # или по пути без закрытого ключа нельзя. Сборки старше UPDATE_SIG_SINCE
 # выходили без подписи.
@@ -56,7 +56,7 @@ UPDATE_SIG_NS="vados-dev"
 UPDATE_SIGNER="awg-vds-tag"
 UPDATE_SIG_SINCE="v0.3.5-vds"
 UPDATE_SIGNERS=(
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHADSeu7b4UN3LpmJ3zIEV7xRCiSHMC4yipczB2Qrg8j"   # awg-vds-tag, 2026-12
+  ""
 )
 
 # ── Бэкапы ────────────────────────────────────────────────

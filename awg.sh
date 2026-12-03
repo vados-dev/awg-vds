@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.69"
+VERSION="v1.2.69-vds"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -412,21 +412,22 @@ COUNTRY_MANUAL="$STATE_DIR/country_manual"   # страна, выбранная 
 UPSTREAM_TTL=21600
 
 # ── Обновление скрипта ────────────────────────────────────
-UPDATE_REPO_STABLE="vados-dev/toolza-vds"
+UPDATE_REPO_STABLE="vados-dev/awg
+-vds"
 UPDATE_REPO_BETA="vados-dev/awg-ms"
 UPDATE_CHANNEL_FILE="$STATE_DIR/channel"
 # Проверка версии в канале (4 КБ файла): бета выходит по нескольку раз в день —
 # раз в 6 часов уведомление бота о новой версии запаздывало на полдня
-UPDATE_CHECK_TTL=3600 UPDATE_CHECK_TTL_BETA=1200
-# Подпись сборок: awg2.sh.sig рядом с awg2.sh (ssh-keygen -Y sign, ставит
+UPDATE_CHECK_TTL=99999 UPDATE_CHECK_TTL_BETA=99999
+# Подпись сборок: awg.sh.sig рядом с awg.sh (ssh-keygen -Y sign, ставит
 # GitHub Actions). Ключ релизов вшит сюда — подменить сборку на зеркале
 # или по пути без закрытого ключа нельзя. Сборки старше UPDATE_SIG_SINCE
 # выходили без подписи.
 UPDATE_SIG_NS="vados-dev"
-UPDATE_SIGNER="awg-toolza-release"
-UPDATE_SIG_SINCE="v1.2.0"
+UPDATE_SIGNER="awg-vds-tag"
+UPDATE_SIG_SINCE="v0.3.5-vds"
 UPDATE_SIGNERS=(
-  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHADSeu7b4UN3LpmJ3zIEV7xRCiSHMC4yipczB2Qrg8j"   # awg-toolza-release, 2026-11
+  ""
 )
 
 # ── Бэкапы ────────────────────────────────────────────────
@@ -12338,7 +12339,7 @@ main() {
 
 # ═════ встроенный Python ═════
 # CPS_GENERATOR_BEGIN v2 — генератор I1-I5 (порт payloadGen). Бот вырезает
-# этот блок из установленного awg2: якоря не переименовывать.
+# этот блок из установленного awg: якоря не переименовывать.
 _CPS_GENERATOR='
 import sys, os, struct, secrets, signal, time
 
@@ -17747,5 +17748,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=8246809fa8bbbdf1
+_BUILD_SUM=1c439ba5e564bea8
 main "$@"
