@@ -41,8 +41,7 @@ COUNTRY_MANUAL="$STATE_DIR/country_manual"   # страна, выбранная 
 UPSTREAM_TTL=21600
 
 # ── Обновление скрипта ────────────────────────────────────
-UPDATE_REPO_STABLE="vados-dev/awg
--vds"
+UPDATE_REPO_STABLE="vados-dev/awg-vds"
 UPDATE_REPO_BETA="vados-dev/awg-ms"
 UPDATE_CHANNEL_FILE="$STATE_DIR/channel"
 # Проверка версии в канале (4 КБ файла): бета выходит по нескольку раз в день —
@@ -56,7 +55,7 @@ UPDATE_SIG_NS="vados-dev"
 UPDATE_SIGNER="awg-vds-tag"
 UPDATE_SIG_SINCE="v0.3.5-vds"
 UPDATE_SIGNERS=(
-  ""
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILaonfR4KmPbwWB+D+Pqg6Tr5UXf2fvqaL5YTqedhzHx"   # awg-vds-tag, 2026-12
 )
 
 # ── Бэкапы ────────────────────────────────────────────────
