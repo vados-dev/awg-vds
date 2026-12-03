@@ -2,10 +2,10 @@
 # новая версия подхватывает уже работающий сервер без миграции.
 
 VPN_CONFIGS="/etc/VPN/configs"
-SCRIPT_PATH="/usr/local/bin/awg2"
-STATE_DIR="/var/lib/awg2"
-LOG_FILE="/var/log/awg2-manager.log"
-INSTALL_LOG="/var/log/awg2-install.log"
+SCRIPT_PATH="/usr/local/bin/awg-vds"
+STATE_DIR="/var/lib/awg-vds"
+LOG_FILE="/var/log/awg-vds-manager.log"
+INSTALL_LOG="/var/log/awg-vds-install.log"
 
 # ── AmneziaWG ─────────────────────────────────────────────
 AWG_DIR="/etc/amnezia/amneziawg"
