@@ -3,8 +3,8 @@
 
 VPN_CONFIGS="/etc/VPN/configs"
 SCRIPT_PATH="/usr/local/bin/awg2"
-STATE_DIR="/var/lib/${AWG_IF}"
-LOG_FILE="/var/log/${AWG_IF}-manager.log"
+STATE_DIR="/var/lib/awg2"
+LOG_FILE="/var/log/awg2-manager.log"
 INSTALL_LOG="/var/log/awg2-install.log"
 
 # ── AmneziaWG ─────────────────────────────────────────────

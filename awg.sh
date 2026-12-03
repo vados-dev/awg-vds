@@ -374,8 +374,8 @@ emit_script() {
 
 VPN_CONFIGS="/etc/VPN/configs"
 SCRIPT_PATH="/usr/local/bin/awg2"
-STATE_DIR="/var/lib/${AWG_IF}"
-LOG_FILE="/var/log/${AWG_IF}-manager.log"
+STATE_DIR="/var/lib/awg2"
+LOG_FILE="/var/log/awg2-manager.log"
 INSTALL_LOG="/var/log/awg2-install.log"
 
 # ── AmneziaWG ─────────────────────────────────────────────
@@ -17747,5 +17747,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=b8f97378d70132be
+_BUILD_SUM=6ca0fe5018a0b0a3
 main "$@"
