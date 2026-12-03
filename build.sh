@@ -16,7 +16,7 @@ OUT="${1:-./awg.sh}"
 LIBS=(
   core const compat sys net conf module params mimicry server clients entry expire speed
   tunnels warp dns cert wgobf #cascade xray tun2socks exits
-  cd /etc/backup amnezia update bot web rublock uninstall diag menu api cli #antiscan vkblock smtpblock rudirect tunfail
+  amnezia update bot web rublock uninstall diag menu api cli #antiscan vkblock smtpblock rudirect tunfail
 )
 
 die() { echo "build: $*" >&2; exit 1; }
