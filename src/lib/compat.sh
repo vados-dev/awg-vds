@@ -20,7 +20,7 @@ me_name="${0##*/}"
 ARGS=( "$@" )
 
 #-> Static vars:
-PROGRAM="compat.sh"
+PROGRAM="${0##*/}"
 
 DTSTAMP="$(date +'%Y%m%d%H%M')"
 mod_tmp_ver="3.1-${DTSTAMP}"
