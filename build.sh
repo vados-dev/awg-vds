@@ -11,7 +11,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-OUT="${1:-./awg.sh}"
+OUT="${1:-./awg2.sh}"
 
 LIBS=(
   core const compat sys net conf module params mimicry server clients entry expire speed
