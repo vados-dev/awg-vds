@@ -234,7 +234,7 @@ _restore_awg_files() {  # каталог бэкапа
   install -D -m 600 "$src/awg0.conf" "$SERVER_CONF"
   # Конфиги клиентов, которых нет в восстановленном awg0.conf, иначе остаются
   # сиротами: видны в «Показать конфиг», занимают имя и попадают в архив.
-  # Конфиги пиров, которые в awg0 есть, не трогаем: бэкап мог прийти без них.
+  # Конфиги пиров, которые в ${AWG_IF} есть, не трогаем: бэкап мог прийти без них.
   # awg0.conf не разобрался — не трогаем ничего: пустой список стёр бы всех.
   if keep=$(clients_tsv | cut -f1 | tr '\n' ' '); then
     keep=" $keep "
@@ -474,7 +474,7 @@ backup_restore() {
   [[ -n "$port" ]] && ufw_allow "$port/udp" AmneziaWG
   expire_install
   web_vpn_changed
-  if awg_up_diag; then ok "awg0 поднят"; else err "awg0 не поднялся — конфиг: $SERVER_CONF"; return 1; fi
+  if awg_up_diag; then ok "${AWG_IF} поднят"; else err "${AWG_IF} не поднялся — конфиг: $SERVER_CONF"; return 1; fi
   success_box "Восстановлено из $label"
   log_info "восстановление из $label"
 }

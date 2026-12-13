@@ -1,11 +1,11 @@
 # Шифрованный DNS: dnscrypt-proxy на 127.0.2.1:53 (systemd-сокет пакета
-# Debian/Ubuntu), DNS-запросы клиентов перехватываются DNAT'ом с awg0 и wgobf0
+# Debian/Ubuntu), DNS-запросы клиентов перехватываются DNAT'ом с ${AWG_IF} и wgobf0
 # (WG + обфускатор) и уходят наружу по DoH. DNS в конфигах клиентов не
 # меняется — перехват прозрачный. Правила на wgobf0 ставятся и без него:
 # iptables не требует интерфейса, обфускатор поднимут — перехват уже на месте.
 #
 # DoT (853) режется в mangle PREROUTING, а не в FORWARD: PostUp сервера
-# вставляет «FORWARD -i awg0 -j ACCEPT» первым правилом при каждом подъёме
+# вставляет «FORWARD -i ${AWG_IF} -j ACCEPT» первым правилом при каждом подъёме
 # awg0, и DROP ниже него никогда не срабатывал бы.
 
 DNS_TAG="awg2-dns"
@@ -104,7 +104,7 @@ dns_ufw_allow() {
   done
 }
 
-# Точка входа awg-dns-persist.service: ждёт awg0 и ставит правила.
+# Точка входа awg-dns-persist.service: ждёт ${AWG_IF} и ставит правила.
 dns_persist_run() {
   local i
   for i in $(seq 1 30); do ip link show "$AWG_IF" &>/dev/null && break; sleep 2; done

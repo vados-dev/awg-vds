@@ -132,7 +132,7 @@ uninstall_all() {
   server_exists && do_backup
   awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
   expire_remove
-  systemctl disable awg-quick@awg0 &>/dev/null || true
+  systemctl disable awg-quick@${AWG_IF} &>/dev/null || true
   rm -rf "$AUTOSTART_DROPIN"
   # NAT-персистентность очень старых версий
   remove_unit awg-nat.service
