@@ -16,7 +16,7 @@ on:
   push:
     branches: [master]
     tags: [v*.*.*-vds]
-    paths: [awg.sh]
+    paths: [awg2.sh]
   workflow_dispatch:
 
 permissions:
