@@ -12,12 +12,18 @@ BUILD=""
 VERSION_SHOW="$VERSION$BUILD"
 
 # ═════ core ═════
+set -o pipefail
+
+#-> Colors:
+_c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
+
 # Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа,
 # запуск встроенного Python и генерация самостоятельных служебных скриптов.
 
-R='\033[38;5;203m'; G='\033[0;32m'; Y='\033[0;33m'
-B='\033[1;94m'; M='\033[0;35m'; C='\033[0;36m'
-W='\033[1;37m'; D='\033[0;90m'; N='\033[0m'
+R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)";
+W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
 
 # Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров):
 # ни один шаг не должен ждать ввода.
@@ -29,12 +35,16 @@ warn() { echo -e "${Y}  ▲ $*${N}"; }
 info() { echo -e "${C}  → $*${N}"; }
 dim()  { echo -e "${D}    $*${N}"; }
 
+
 LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
 hdr() {
   echo -e "${B}${LINE}${N}"
   echo -e "  ${W}$*${N}"
   echo -e "${B}${LINE}${N}"
 }
+dim test
+exit 1
+
 success_box() {
   echo -e "${G}${LINE}${N}"
   echo -e "  ${W}$*${N}"
@@ -1943,7 +1953,7 @@ mod_stale() {
 }
 
 # Ядра, в которые сервер может загрузиться (работающее и новее), без
-# собранного модуля — после перезагрузки в такое ядро awg0 не поднимется.
+# собранного модуля — после перезагрузки в такое ядро ${AWG_IF} не поднимется.
 # Так бывает, когда apt поставил новое ядро, а DKMS не смог собрать под него
 # модуль (Ubuntu 7.0.0-38) или заголовков к нему нет. Строки «ядро» или
 # «ядро нет-заголовков»; пусто — всё в порядке.
@@ -2222,7 +2232,7 @@ _mod_src_patch() {  # каталог src тега или исходник в DKM
 }
 
 # Сборка под все ядра с заголовками. Ядро, поставленное раньше регистрации
-# модуля в DKMS, автосборку не получит — после перезагрузки в него awg0 не
+# модуля в DKMS, автосборку не получит — после перезагрузки в него ${AWG_IF} не
 # поднялся бы. Провал под работающим ядром — ошибка, под остальными —
 # предупреждение в журнале шага.
 _mod_dkms_install_all() {
@@ -2433,7 +2443,7 @@ mod_rebuild_all() {
   done < <(kernel_gap)
   run_step "Сборка DKMS под все ядра" _mod_dkms_install_all || return 1
   if [[ -n "$(kernel_gap)" ]]; then
-    warn "Модуль не собран под: $(kernel_gap_line) — после перезагрузки в это ядро awg0 не поднимется"
+    warn "Модуль не собран под: $(kernel_gap_line) — после перезагрузки в это ядро ${AWG_IF} не поднимется"
     info "Журнал сборки: $MOD_LOG и /var/lib/dkms/$MOD_NAME/$MOD_DKMS_VER/build/make.log"
     return 1
   fi
@@ -2551,7 +2561,7 @@ mod_autofix() {  # [force] — force: не ждать 6 часов после н
     info "Сервер работает на этом ядре без модуля — загружаю модуль и поднимаю awg0"
     do_repair >>"$MOD_LOG" 2>&1 || true
     if mod_loaded; then ok "Модуль загружен"; else err "Модуль не загрузился — dmesg | tail -20"; fi
-    if server_exists; then if iface_up; then ok "awg0 поднят"; else err "awg0 не поднялся — Сервер → Починить"; fi; fi
+    if server_exists; then if iface_up; then ok "${AWG_IF} поднят"; else err "${AWG_IF} не поднялся — Сервер → Починить"; fi; fi
   fi
   return 0
 }
@@ -3324,7 +3334,7 @@ do_install() {
   fi
 }
 
-# ── Запуск awg0 с разбором ошибки ─────────────────────────
+# ── Запуск ${AWG_IF} с разбором ошибки ─────────────────────────
 # Сообщения awg-quick короткие, но однозначные — каждому соответствует одно
 # действие. Разбор избавляет от гадания по «awg-quick up провалился».
 awg_diagnose_up() {
@@ -3373,7 +3383,7 @@ awg_up_diag() {
     awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
     rc=0; out=$(awg-quick up "$SERVER_CONF" 2>&1) || rc=$?
   fi
-  (( rc == 0 )) && { log_info "awg0 поднят"; return 0; }
+  (( rc == 0 )) && { log_info "${AWG_IF} поднят"; return 0; }
   log_err "awg-quick up rc=$rc: $(tr '\n' ';' <<< "$out")"
   echo -e "  ${D}── awg-quick up ──${N}"
   sed 's/^/  │ /' <<< "$out"
@@ -3386,7 +3396,7 @@ setup_autostart() {
   printf '[Service]\nExecStart=\nExecStart=/usr/bin/awg-quick up awg0\n' \
     | write_file "$AUTOSTART_DROPIN/override.conf" 644
   systemctl daemon-reload
-  systemctl enable awg-quick@awg0 &>/dev/null || warn "Не удалось включить автозапуск awg0"
+  systemctl enable awg-quick@${AWG_IF} &>/dev/null || warn "Не удалось включить автозапуск awg0"
   mod_autoload
 }
 
@@ -3397,8 +3407,8 @@ S_NET="" S_PORT="" S_ENDPOINT_DOMAIN="" S_FIRST_CLIENT="" S_ENDPOINT_V6=0
 
 _postup_lines() {
   local net="$1" dev="$2"
-  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -I FORWARD -i awg0 -j ACCEPT; iptables -C FORWARD -o awg0 -j ACCEPT 2>/dev/null || iptables -I FORWARD -o awg0 -j ACCEPT"
-  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i awg0 -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o awg0 -j ACCEPT 2>/dev/null || true"
+  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -i ${AWG_IF} -j ACCEPT; iptables -C FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -o ${AWG_IF} -j ACCEPT"
+  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || true"
 }
 
 # Клиентский конфиг. $1 файл, $2 приватный ключ, $3 адрес, $4 psk, $5 DNS, $6 MTU,
@@ -3453,7 +3463,7 @@ conf_uplink() {
 # нет: есть — значит NAT через него выбран сознательно (второй аплинк,
 # туннель). Восстановление бэкапа (force) переносит всегда: интерфейс с тем
 # же именем на новом VPS может быть совсем другим (приватный eth0). Поднятый
-# awg0 опускается до правки — его PostDown снимает старое правило NAT, иначе
+# ${AWG_IF} опускается до правки — его PostDown снимает старое правило NAT, иначе
 # оно оставалось в iptables — и поднимается снова. 0 — awg0.conf поправлен.
 conf_uplink_sync() {  # [force]
   local old dev up=0 rc=0
@@ -3860,14 +3870,14 @@ server_reboot() {
 do_restart() {
   server_exists || { err "Сервер не создан"; return 1; }
   info "Перезапуск awg0..."
-  server_restart && ok "awg0 перезапущен"
+  server_restart && ok "${AWG_IF} перезапущен"
 }
 
 REPAIR_ISSUES=0 REPAIR_FIXED=0
 _issue() { REPAIR_ISSUES=$((REPAIR_ISSUES + 1)); warn "$1"; }
 _fixed() { REPAIR_FIXED=$((REPAIR_FIXED + 1)); ok "$1"; }
 
-# Файрвол: при включённом UFW порты awg0 и обфускатора открыты (UFW могли
+# Файрвол: при включённом UFW порты ${AWG_IF} и обфускатора открыты (UFW могли
 # включить уже после установки, или на русской локали Тулза его не видела),
 # политика FORWARD не режет клиентов; правила wgobf0 на месте — их сносит
 # ufw с MANAGE_BUILTINS=yes или iptables -F, и обфускатор остаётся без NAT.
@@ -3917,7 +3927,7 @@ do_repair() {
   fi
   mod_stale && _issue "В памяти прежняя сборка модуля — Сервер → Модуль ядра → перезагрузить модуль"
   if [[ -n "$(kernel_gap)" ]]; then
-    _issue "Ядро $(kernel_gap_line) без модуля AWG — после перезагрузки awg0 не поднимется"
+    _issue "Ядро $(kernel_gap_line) без модуля AWG — после перезагрузки ${AWG_IF} не поднимется"
     mod_rebuild_all && _fixed "Модуль собран под все ядра"
   fi
   if grep -qs "^$MOD_NAME" "$MODULES_LOAD_FILE"; then ok "Автозагрузка модуля"
@@ -3941,15 +3951,15 @@ do_repair() {
   else _issue "IP forwarding выключен"; ip_forward_enable && _fixed "IP forwarding включён"; fi
 
   if ! iface_up; then
-    _issue "awg0 не поднят"
-    awg_up_diag && _fixed "awg0 поднят"
+    _issue "${AWG_IF} не поднят"
+    awg_up_diag && _fixed "${AWG_IF} поднят"
   else
     conf_n=$(grep -c '^\[Peer\]' "$SERVER_CONF" || true)
     live_n=$(awg show "$AWG_IF" peers 2>/dev/null | wc -l)
     if [[ "$conf_n" != "$live_n" ]]; then
       _issue "Пиров в конфиге $conf_n, в ядре $live_n"
-      server_restart && _fixed "awg0 перезапущен"
-    else ok "awg0 работает, пиров: $live_n"; fi
+      server_restart && _fixed "${AWG_IF} перезапущен"
+    else ok "${AWG_IF} работает, пиров: $live_n"; fi
   fi
   dev=$(uplink_iface || true); net=$(server_net || true)
   old=$(conf_uplink || true)
@@ -3972,7 +3982,7 @@ do_repair() {
   [[ "$perm" == 600 ]] || { _issue "Права $SERVER_CONF = $perm"; chmod 600 "$SERVER_CONF" && _fixed "Права 600"; }
   perm=$(stat -c %a "$AWG_DIR")
   [[ "$perm" == 700 ]] || { _issue "Права $AWG_DIR = $perm"; chmod 700 "$AWG_DIR" && _fixed "Права 700"; }
-  unit_enabled awg-quick@awg0 || { _issue "Нет автозапуска awg0"; setup_autostart && _fixed "Автозапуск включён"; }
+  unit_enabled awg-quick@${AWG_IF} || { _issue "Нет автозапуска awg0"; setup_autostart && _fixed "Автозапуск включён"; }
 
   echo ""
   if (( REPAIR_ISSUES == 0 )); then success_box "Всё в порядке"
@@ -3994,7 +4004,7 @@ mimicry_module_warnings() {
   return 0
 }
 
-# Снимок конфигов сервера и клиентов — откат, если awg0 не поднимется.
+# Снимок конфигов сервера и клиентов — откат, если ${AWG_IF} не поднимется.
 _params_snapshot() {  # ПЕРЕМЕННАЯ
   local __d f
   mktmp __d -d || return 1
@@ -4005,7 +4015,7 @@ _params_snapshot() {  # ПЕРЕМЕННАЯ
 }
 
 _params_restore() {  # КАТАЛОГ_СНИМКА
-  err "awg0 не поднялся с новыми параметрами — возвращаю прежние"
+  err "${AWG_IF} не поднялся с новыми параметрами — возвращаю прежние"
   cp -a "$1/${SERVER_CONF##*/}" "$SERVER_CONF"
   rm -f "$CLIENT_DIR"/*_awg[23].conf
   cp -a "$1/clients/." "$CLIENT_DIR/"
@@ -4074,7 +4084,7 @@ params_check() {
 }
 
 # Новый блок — в сервер и всех клиентов (как при перегенерации: у клиентов те
-# же значения), рестарт; awg0 не поднялся — откат.
+# же значения), рестарт; ${AWG_IF} не поднялся — откат.
 params_edit_apply() {
   local snap f n=0 keys
   auto_backup params || warn "Авто-бэкап не удался"
@@ -5660,9 +5670,9 @@ do_expire_menu() {
 #
 # Скачивание (сервер → клиент): HTB на выходе awg0, у каждого клиента своя
 # полоса по его адресу в VPN, внутри — fq_codel. Отдача (клиент → сервер):
-# Linux выравнивает только исходящую очередь, поэтому вход awg0 по адресам
+# Linux выравнивает только исходящую очередь, поэтому вход ${AWG_IF} по адресам
 # ограниченных клиентов перенаправляется в ifb-интерфейс и режется там тем же
-# HTB. Нет модуля ifb — отдача режется полисером на входе awg0 (грубее).
+# HTB. Нет модуля ifb — отдача режется полисером на входе ${AWG_IF} (грубее).
 # Весь трафик клиента проходит через awg0, поэтому скорость действует при
 # любом маршруте: напрямую, WARP, Xray, exit-ноды.
 #
@@ -5671,9 +5681,9 @@ do_expire_menu() {
 #   # limit_slow=N   исчерпал лимит трафика — не блокировать, а замедлять до N;
 #   # slowed_by=traffic  сейчас замедлен (ставит и снимает таймер лимитов).
 # Таймер сроков (каждые 15 с) сверяет план с тем, что стоит в tc, и ставит
-# заново после перезапуска awg0 или перезагрузки — хуков в конфиге сервера
-# не нужно. Клиенты без ограничений идут через awg0 как раньше; пока
-# ограничений нет ни у кого, tc на awg0 не трогается вовсе.
+# заново после перезапуска ${AWG_IF} или перезагрузки — хуков в конфиге сервера
+# не нужно. Клиенты без ограничений идут через ${AWG_IF} как раньше; пока
+# ограничений нет ни у кого, tc на ${AWG_IF} не трогается вовсе.
 
 SPEED_IFB="${AWG_IF}-ifb"
 SPEED_H="a2"             # свой handle корня: чужую очередь (поставленную руками) не трогаем
@@ -5755,7 +5765,7 @@ _speed_undo() {
 _speed_build() {
   local plan="$1" own="$EXPIRE_STATE_DIR/speed.own" bat errf rc=1 leaf mode modes=(police down)
   mkdir -p "$EXPIRE_STATE_DIR"
-  # Вход awg0 занят не нами (своя очередь ingress, поставленная руками) — не трогаем
+  # Вход ${AWG_IF} занят не нами (своя очередь ingress, поставленная руками) — не трогаем
   if [[ ! -f "$own" ]] && tc qdisc show dev "$AWG_IF" ingress 2>/dev/null | grep -q .; then
     SPEED_ERR="на $AWG_IF уже стоит своя очередь ingress (tc) — не трогаю"
     return 1
@@ -5790,7 +5800,7 @@ _speed_build() {
   return "$rc"
 }
 
-# Привести tc к плану. 0 — стоит как надо, или ограничений нет, или awg0 не поднят (таймер
+# Привести tc к плану. 0 — стоит как надо, или ограничений нет, или ${AWG_IF} не поднят (таймер
 # поставит, когда поднимется); 1 — не вышло (причина в SPEED_ERR).
 speed_apply() {
   local plan st="$EXPIRE_STATE_DIR/speed" root
@@ -6102,7 +6112,7 @@ rt_rules_file() {  # файл таблица
   return 0
 }
 
-# NAT и FORWARD между awg0 и туннелем. Правила помечены «awg2-tun-<dev>».
+# NAT и FORWARD между ${AWG_IF} и туннелем. Правила помечены «awg2-tun-<dev>».
 rt_fw_up() {  # устройство [nonat]
   local dev="$1" net wnet tag="awg2-tun-$1"
   net=$(server_net) || return 1
@@ -6128,7 +6138,7 @@ rt_fw_up() {  # устройство [nonat]
   # он сам («всё, что не в wgobf0»), здесь — только MSS на обратном пути
   ipt_add -t mangle FORWARD -i "$dev" -o "$WGOBF_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu -m comment --comment "$tag"
   # Обратная проверка пути для адреса клиента ведёт в таблицу туннеля, а не
-  # на awg0 — строгий rp_filter такие пакеты молча дропает.
+  # на ${AWG_IF} — строгий rp_filter такие пакеты молча дропает.
   rp_filter_loose "$dev" "$AWG_IF" "$WGOBF_IF"
 }
 
@@ -7041,13 +7051,13 @@ do_warp_menu() {
 
 # ═════ dns ═════
 # Шифрованный DNS: dnscrypt-proxy на 127.0.2.1:53 (systemd-сокет пакета
-# Debian/Ubuntu), DNS-запросы клиентов перехватываются DNAT'ом с awg0 и wgobf0
+# Debian/Ubuntu), DNS-запросы клиентов перехватываются DNAT'ом с ${AWG_IF} и wgobf0
 # (WG + обфускатор) и уходят наружу по DoH. DNS в конфигах клиентов не
 # меняется — перехват прозрачный. Правила на wgobf0 ставятся и без него:
 # iptables не требует интерфейса, обфускатор поднимут — перехват уже на месте.
 #
 # DoT (853) режется в mangle PREROUTING, а не в FORWARD: PostUp сервера
-# вставляет «FORWARD -i awg0 -j ACCEPT» первым правилом при каждом подъёме
+# вставляет «FORWARD -i ${AWG_IF} -j ACCEPT» первым правилом при каждом подъёме
 # awg0, и DROP ниже него никогда не срабатывал бы.
 
 DNS_TAG="awg2-dns"
@@ -7146,7 +7156,7 @@ dns_ufw_allow() {
   done
 }
 
-# Точка входа awg-dns-persist.service: ждёт awg0 и ставит правила.
+# Точка входа awg-dns-persist.service: ждёт ${AWG_IF} и ставит правила.
 dns_persist_run() {
   local i
   for i in $(seq 1 30); do ip link show "$AWG_IF" &>/dev/null && break; sleep 2; done
@@ -12184,7 +12194,7 @@ _restore_awg_files() {  # каталог бэкапа
   install -D -m 600 "$src/awg0.conf" "$SERVER_CONF"
   # Конфиги клиентов, которых нет в восстановленном awg0.conf, иначе остаются
   # сиротами: видны в «Показать конфиг», занимают имя и попадают в архив.
-  # Конфиги пиров, которые в awg0 есть, не трогаем: бэкап мог прийти без них.
+  # Конфиги пиров, которые в ${AWG_IF} есть, не трогаем: бэкап мог прийти без них.
   # awg0.conf не разобрался — не трогаем ничего: пустой список стёр бы всех.
   if keep=$(clients_tsv | cut -f1 | tr '\n' ' '); then
     keep=" $keep "
@@ -12424,7 +12434,7 @@ backup_restore() {
   [[ -n "$port" ]] && ufw_allow "$port/udp" AmneziaWG
   expire_install
   web_vpn_changed
-  if awg_up_diag; then ok "awg0 поднят"; else err "awg0 не поднялся — конфиг: $SERVER_CONF"; return 1; fi
+  if awg_up_diag; then ok "${AWG_IF} поднят"; else err "${AWG_IF} не поднялся — конфиг: $SERVER_CONF"; return 1; fi
   success_box "Восстановлено из $label"
   log_info "восстановление из $label"
 }
@@ -13542,7 +13552,7 @@ web_code_install() {
 
 # ── Доступ к панели: для всех, по адресам или только через VPN ──
 # WEB_ACCESS=all|ip|vpn, WEB_ALLOW — адреса и подсети через запятую (режим ip;
-# при переключении на другой режим список хранится). Свой VPN (подсети awg0 и
+# при переключении на другой режим список хранится). Свой VPN (подсети ${AWG_IF} и
 # WG + обфускатора) пускаем в обоих ограниченных режимах: сменился адрес дома —
 # зайти можно через VPN; SSH и Telegram-бот работают всегда.
 # Два слоя. Файрвол: правило DROP новых подключений к порту панели не из
@@ -13702,7 +13712,7 @@ web_access_mode() {
 
 web_access_allow() { web_conf_get WEB_ALLOW | tr ',' '\n' | grep .; }
 
-# Подсети своего VPN: awg0 и WG + обфускатор
+# Подсети своего VPN: ${AWG_IF} и WG + обфускатор
 web_vpn_nets() {
   local n
   n=$(server_net 2>/dev/null) && echo "$n"
@@ -13714,7 +13724,7 @@ web_vpn_nets() {
   return 0
 }
 
-# Адрес панели изнутри VPN: адрес awg0 (нет AWG — wgobf0) вместо внешнего
+# Адрес панели изнутри VPN: адрес ${AWG_IF} (нет AWG — wgobf0) вместо внешнего
 # (сертификат выписан на внешний — браузер предупредит, трафик и так внутри VPN)
 web_vpn_url() {
   local a p path
@@ -14522,7 +14532,7 @@ uninstall_all() {
   server_exists && do_backup
   awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
   expire_remove
-  systemctl disable awg-quick@awg0 &>/dev/null || true
+  systemctl disable awg-quick@${AWG_IF} &>/dev/null || true
   rm -rf "$AUTOSTART_DROPIN"
   # NAT-персистентность очень старых версий
   remove_unit awg-nat.service
@@ -14735,7 +14745,7 @@ do_status() {
   if server_exists; then
     n=$(clients_tsv | wc -l)
     echo -e "  Сервер    : AWG $(server_proto), $(profile_label "$(server_profile)"), порт $(server_port), клиентов $n"
-    if iface_up; then echo -e "  awg0      : ${G}● поднят${N}"; else echo -e "  awg0      : ${R}○ не поднят${N}"; fi
+    if iface_up; then echo -e "  ${AWG_IF}      : ${G}● поднят${N}"; else echo -e "  ${AWG_IF}      : ${R}○ не поднят${N}"; fi
   else
     echo -e "  Сервер    : ${D}не создан${N}"
   fi
@@ -14814,7 +14824,7 @@ diag_route() {  # клиент адрес
     else
       rudirect_on && ipset test "$RUDIRECT_SET" "$ip" &>/dev/null && mark="${RUDIRECT_MARK%%/*}"
       if ! ip link show "$AWG_IF" &>/dev/null; then
-        kind=none note="awg0 не поднят — проверить маршрут нельзя"
+        kind=none note="${AWG_IF} не поднят — проверить маршрут нельзя"
       elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
         if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
           kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
@@ -15459,7 +15469,7 @@ _api_traffic() {
       py traffic-daily "$SERVER_CONF" "$TRAFFIC_DB" "$tr" "$name" "$days" > "$API_DATA" ;;
     now)
       # Счётчики прямо сейчас — панель считает по ним живую скорость:
-      # клиенты awg0 и отдельно клиенты WG + обфускатора (wgobf0)
+      # клиенты ${AWG_IF} и отдельно клиенты WG + обфускатора (wgobf0)
       server_exists || { err "Сервер не создан"; return 1; }
       mktmp tr || return 1
       mktmp wtr || return 1
@@ -17623,7 +17633,7 @@ vkblock_remove() {
 }
 
 # ═════ smtpblock ═════
-# Почта: клиенты VPN (awg0 и WG + обфускатор) не открывают соединения на
+# Почта: клиенты VPN (${AWG_IF} и WG + обфускатор) не открывают соединения на
 # порт 25 — SMTP между почтовыми серверами. Через сервер не уйдёт спам, и
 # хостер не заблокирует сервер за рассылку. Почтовые приложения отправляют
 # письма через 465 и 587 — они работают как раньше. Соединения к адресам самого
@@ -18485,7 +18495,7 @@ _tunfail_emit() {
   emit_script "$TUNFAIL_SCRIPT" 'tunfail_guard_run' WARP_PEERS XRAY_PEERS EXITS_PEERS TUNFAIL_NAMES \
     "${RT_FUNCS[@]}" _tunfail_table tunfail_label _tunfail_log _tunfail_rule_tables _tunfail_is_exit_table \
     _tunfail_other_live _tunfail_hold tunfail_guard_run || return 1
-  # Один юнит: при загрузке (сразу за awg0 — раньше туннелей) и от таймера
+  # Один юнит: при загрузке (сразу за ${AWG_IF} — раньше туннелей) и от таймера
   write_unit "$TUNFAIL_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — если туннель упал: клиенты туннелей в режиме «блокировать» не уходят напрямую
@@ -24017,5 +24027,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=d9fc3ac76c9d01d4
+_BUILD_SUM=82b37e947f205713
 main "$@"
