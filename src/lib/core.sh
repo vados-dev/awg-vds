@@ -1,9 +1,15 @@
+set -o pipefail
+
+#-> Colors:
+_c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
+
 # Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа,
 # запуск встроенного Python и генерация самостоятельных служебных скриптов.
 
-R='\033[38;5;203m'; G='\033[0;32m'; Y='\033[0;33m'
-B='\033[1;94m'; M='\033[0;35m'; C='\033[0;36m'
-W='\033[1;37m'; D='\033[0;90m'; N='\033[0m'
+R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)";
+W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
 
 # Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров):
 # ни один шаг не должен ждать ввода.
@@ -15,12 +21,16 @@ warn() { echo -e "${Y}  ▲ $*${N}"; }
 info() { echo -e "${C}  → $*${N}"; }
 dim()  { echo -e "${D}    $*${N}"; }
 
+
 LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
 hdr() {
   echo -e "${B}${LINE}${N}"
   echo -e "  ${W}$*${N}"
   echo -e "${B}${LINE}${N}"
 }
+dim test
+exit 1
+
 success_box() {
   echo -e "${G}${LINE}${N}"
   echo -e "  ${W}$*${N}"
