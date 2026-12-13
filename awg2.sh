@@ -42,8 +42,6 @@ hdr() {
   echo -e "  ${W}$*${N}"
   echo -e "${B}${LINE}${N}"
 }
-dim test
-exit 1
 
 success_box() {
   echo -e "${G}${LINE}${N}"
@@ -24027,5 +24025,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=82b37e947f205713
+_BUILD_SUM=bbdf51302556b621
 main "$@"

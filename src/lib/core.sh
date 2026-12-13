@@ -28,8 +28,6 @@ hdr() {
   echo -e "  ${W}$*${N}"
   echo -e "${B}${LINE}${N}"
 }
-dim test
-exit 1
 
 success_box() {
   echo -e "${G}${LINE}${N}"
