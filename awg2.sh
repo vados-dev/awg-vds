@@ -14915,7 +14915,7 @@ do_server_menu() {
     ep=$(endpoint_domain)
     echo -e "  ${C}1)${N} Установить компоненты"
     echo -e "  ${C}2)${N} Создать сервер"
-    echo -e "  ${C}3)${N} Перезапустить awg0"
+    echo -e "  ${C}3)${N} Перезапустить ${AWG_IF}"
     echo -e "  ${C}4)${N} Протокол и параметры AWG"
     echo -e "  ${C}5)${N} Модуль ядра и утилиты"
     echo -e "  ${C}6)${N} Проверить и починить"
@@ -24025,5 +24025,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=bbdf51302556b621
+_BUILD_SUM=278e6c269c26789f
 main "$@"
