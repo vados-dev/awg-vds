@@ -381,7 +381,7 @@ emit_script() {
 # новая версия подхватывает уже работающий сервер без миграции.
 
 VPN_CONFIGS="/etc/VPN/configs"
-SCRIPT_PATH="/usr/local/bin/awg-vds"
+SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg-vds"
 LOG_FILE="/var/log/awg-vds-manager.log"
 INSTALL_LOG="/var/log/awg-vds-install.log"
@@ -24025,5 +24025,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=428b710b8d77b8bf
+_BUILD_SUM=e6daeeb0d5c7ae50
 main "$@"
