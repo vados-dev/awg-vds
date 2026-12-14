@@ -599,21 +599,21 @@ BOT_ADMINS="/var/lib/awg-bot/admins.json"   # приглашённые адми�
 BOT_DIR="/opt/awg-bot"
 BOT_UNIT="awg-bot.service"
 # Веб-панель (awgbot.web): конфиг с хешем пароля, журнал входов, самоподписанный сертификат
-WEB_CONF="/etc/awg-web.conf"
+WEB_DIR="${VPN_CONFIGS}/awg-web"
+WEB_CONF="${WEB_DIR}/awg-web.conf"
 WEB_UNIT="awg-web.service"
 WEB_LOG="/var/log/awg-web.log"
-WEB_DIR="/etc/awg-web"
 WEB_FW_SCRIPT="/usr/local/bin/awg2-web-fw"   # правило доступа к порту панели (по адресам / через VPN)
-WEB_NETS_FILE="$WEB_DIR/access.nets"          # кому можно — его же проверяет сама панель
+WEB_NETS_FILE="${WEB_DIR}/access.nets"          # кому можно — его же проверяет сама панель
 WEB_SET="awg2-web"; WEB_SET6="awg2-web6"; WEB_FW_TAG="awg2-webacl"
 WEB_FW_UNIT="awg2-web-fw.service"           # то же правило при загрузке — раньше UFW и netfilter-persistent
 BOT_PROXY_SCHEMES="http https socks4 socks5 socks5h iface"
 WEBAPP_PORT_DEFAULT=8443                    # Mini App бота (WEBAPP_PORT в BOT_CONF)
 
 # ── HTTPS-сертификат (Let's Encrypt через acme.sh) ───────
-CERT_DIR="${VPN_CONFIGS}/awg-web"
-CERT_FULL="$CERT_DIR/fullchain.pem"
-CERT_KEY="$CERT_DIR/key.pem"
+CERT_DIR="${WEB_DIR}/cert"
+CERT_FULL="${CERT_DIR}/fullchain.pem"
+CERT_KEY="${CERT_DIR}/key.pem"
 CERT_STATE="$STATE_DIR/cert"                # kind=ip|domain, name=адрес
 ACME_DIR="/usr/local/lib/awg2/acme.sh"      # код acme.sh
 ACME_HOME="/var/lib/awg2/acme"              # аккаунт и сертификаты acme.sh
@@ -24025,5 +24025,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=6e6e66f7c27babd4
+_BUILD_SUM=428b710b8d77b8bf
 main "$@"
