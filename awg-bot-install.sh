@@ -15,7 +15,7 @@
 # службы бота. Бот, если он уже стоит, перезапускается на новом коде.
 set -euo pipefail
 
-REPO_URL="${AWG_REPO_URL:-https://github.com/pumbaX/awg-multi-script}"
+REPO_URL="${AWG_REPO_URL:-https://github.com/vados-dev/awg-vds}"
 DEST="/opt/awg-bot"
 CONF="/etc/awg-bot.conf"
 STATE="/var/lib/awg-bot"
