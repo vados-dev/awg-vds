@@ -667,7 +667,7 @@ BOT_PROXY_SCHEMES="http https socks4 socks5 socks5h iface"
 WEBAPP_PORT_DEFAULT=8443                    # Mini App бота (WEBAPP_PORT в BOT_CONF)
 
 # ── HTTPS-сертификат (Let's Encrypt через acme.sh) ───────
-CERT_DIR="${WEB_DIR}/cert"
+CERT_DIR="${WEB_DIR:-$AWG_WEB_DIR}/cert"
 CERT_FULL="${CERT_DIR}/fullchain.pem"
 CERT_KEY="${CERT_DIR}/key.pem"
 CERT_STATE="$STATE_DIR/cert"                # kind=ip|domain, name=адрес
@@ -13832,7 +13832,7 @@ WorkingDirectory=$BOT_DIR
 # выше его. Не встало — панель всё равно стартует и проверяет адреса сама
 ExecStartPre=-$WEB_FW_SCRIPT apply
 ExecStart=$BOT_VENV_PY -m awgbot.web
-Environment=AWG_WEB_CONF=$WEB_DIR AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
+Environment=AWG_WEB_DIR=$WEB_DIR AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
 Environment=AWG_WEB_FW=$WEB_FW_SCRIPT AWG_WEB_NETS=$WEB_NETS_FILE
 Restart=on-failure
 RestartSec=5
@@ -24010,5 +24010,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=081b500ceb3a4d08
+_BUILD_SUM=f979264154d6ac48
 main "$@"
