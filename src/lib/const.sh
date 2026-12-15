@@ -237,7 +237,7 @@ BOT_PROXY_SCHEMES="http https socks4 socks5 socks5h iface"
 WEBAPP_PORT_DEFAULT=8443                    # Mini App бота (WEBAPP_PORT в BOT_CONF)
 
 # ── HTTPS-сертификат (Let's Encrypt через acme.sh) ───────
-CERT_DIR="${WEB_DIR}/cert"
+CERT_DIR="${WEB_DIR:-$AWG_WEB_DIR}/cert"
 CERT_FULL="${CERT_DIR}/fullchain.pem"
 CERT_KEY="${CERT_DIR}/key.pem"
 CERT_STATE="$STATE_DIR/cert"                # kind=ip|domain, name=адрес
