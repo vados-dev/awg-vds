@@ -1,7 +1,11 @@
 # Пути и константы. Все имена файлов совпадают с прежними версиями awg2:
 # новая версия подхватывает уже работающий сервер без миграции.
 
-VPN_CONFIGS="/etc/VPN/configs"
+SYSCONF_DIR="/etc"
+VPNCONF_DIR="${SYSCONF_DIR}/VPN"
+VPN_CONFIGS="${VPNCONF_DIR}/configs"
+VPN_HELPERS="${VPNCONF_DIR}/helpers"
+VPN_SCRIPTS="${VPN_HELPERS}/scripts"
 SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg-vds"
 LOG_FILE="/var/log/awg-vds-manager.log"
@@ -11,7 +15,8 @@ INSTALL_LOG="/var/log/awg-vds-install.log"
 AWG_DIR="/etc/amnezia/amneziawg"
 AWG_IF="${AWG_IFACE:-awg31}"
 SERVER_CONF="$AWG_DIR/${AWG_IF}.conf"
-AWG_CONF_DIR="$VPN_CONFIGS/${AWG_IF}"
+AWG_CONF_DIR="${VPN_CONFIGS}/${AWG_IF}"
+AWG_SCRIPTS="${VPN_SCRIPTS}/${AWG_IF}"
 CLIENT_DIR="${AWG_CONF_DIR}/clients"
 AUTOSTART_DROPIN="/etc/systemd/system/${AWG_IF}.service.d"
 MODULES_LOAD_FILE="/etc/modules-load.d/amneziawg.conf"

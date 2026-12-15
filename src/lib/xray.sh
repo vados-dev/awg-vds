@@ -1021,7 +1021,7 @@ xray_diagnose() {
   mapfile -t bad < <(xray_bad_outbounds)
   if (( ${#bad[@]} )); then
     warn "Эта сборка Xray не принимает выходы: ${bad[*]}"
-    if (( AUTO_MODE )); then info "Убрать их — «Починить конфиг»"
+    if (( AUTO )); then info "Убрать их — «Починить конфиг»"
     elif ask_yes "  Удалить их из конфига? [Y/n]: " y; then xray_fix; fi
   else
     info "Выходы по отдельности принимаются — дело в маршрутизации."

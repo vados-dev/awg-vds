@@ -3,105 +3,15 @@
 #shopt -s extglob
 #export LC_ALL=C
 
-#-> Colors:
-_c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
-
-#-> Dynamic vars:
-SELF="$(readlink -f "${BASH_SOURCE[0]}")"
-SELF_DIR="$(dirname "${SELF}")"
-#PARENT_DIR="$(dirname "${SELF_DIR}")"
-
-ME_SELF="${SELF##*/}"
-ME_CLEAN="${ME_SELF%.*}"
-
-me_name="${0##*/}"
-ARGS=( "$@" )
-
-#-> Static vars:
-PROGRAM="${0##*/}"
-
-DTSTAMP="$(date +'%Y%m%d%H%M')"
-mod_tmp_ver="3.1-${DTSTAMP}"
-mod_branch="master"
-
-# State
-ACTION=""
-KERNEL="$(uname -r)"
-KERNEL_VERSION="$(uname -r)"
-MOD_BRANCH="${mod_branch}"
-LOCAL_BUILD=0
-NONINTERACTIVE=0
-#-> Переопределение бинарника awg (да любого другого).
-awg="${AWG_IF:-awg31}"
-#awg() { [ -f "$(which $awg)" ] >&2 || die "$awg not found"; $awg "$@"; }
-awg_quick="${awg}-quick"
-firewall="firewalld"
-
-# Common functions
-#LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-#hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
-#ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
-answer_box() { cecho sY " ⚡ $*"; }
-cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
-ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
-log()  { cecho sB " 📋 INFO: [$me_name] - $*."; }
-warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$me_name] - $*." >&2; printf '\n' >&2; }
-err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$me_name] - $*!" >&2; printf '\n' >&2; }
-#die()  { cprintf sR " ❌ CRITICAL: [$me_name] - $*!" >&2; printf '\n' >&2; exit 1; }
-prompt_yn() { local d="${2,,}"; [ "$d" = "y" ] && cprintf sW "$1 [Y/n]: " || cprintf sW "$1 [y/N]: "; }
-
 [ "$(id -u)" -eq 0 ] || die "Запускайте от root."
 
-os_type="";
-
-#awg() { cmd ${awg}; }
-#awg_quick() { cmd ${awg_quick}; }
-
-os_supported() {
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
-    version_ge() {
-        local a="$1" b="$2"
-        [[ "$a" == "$b" ]] && return 0
-        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
-        local i
-        for ((i = 0; i < ${#pb[@]}; i++)); do
-            local x="${pa[i]:-0}" y="${pb[i]:-0}"
-            ((10#${x:-0} > 10#${y:-0})) && return 0
-            ((10#${x:-0} < 10#${y:-0})) && return 1
-        done
-        return 0
-    }
-    case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || die "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || die "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || die "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || die "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || die "CentOS ${OS_VER}: проверялось на 9+!" ;;
-        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
-    esac
-    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
-    if [[ "$os_type" == "rhel" ]]; then
-        SRC_DIR="/usr/src"
-        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
-        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
-    else
-        SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
-    fi
-}
-readonly -f os_supported
-export -f os_supported
-
-_postup_lines() {
-    local net="$1" dev="$2"
-    echo "PostUp =" 2>/dev/null || true
-    echo "PostDown =" 2>/dev/null || true
-}
-readonly -f _postup_lines
-export -f _postup_lines
+#_postup_lines() {
+#    local net="$1" dev="$2"
+#    echo "PostUp =" 2>/dev/null || true
+#    echo "PostDown =" 2>/dev/null || true
+#}
+#readonly -f _postup_lines
+#export -f _postup_lines
 
 write_client_conf() {
   local f="$1" priv="$2" addr="$3" psk="$4" dns="$5" mtu="$6" ep="${7:-}" srv_pub

@@ -77,29 +77,29 @@ main() {
     --status) do_status; exit 0 ;;
     --post-update) post="${2:-?}" ;;
     --interactive) ;;
-    --auto|-auto) AUTO_MODE=1; do_autoinstall; exit ;;
+    --auto|-auto) AUTO=1; do_autoinstall; exit ;;
     --add-client)
       [[ -n "${2:-}" ]] || { err "Использование: awg2 --add-client ИМЯ"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       client_create "$2" && exit 0 || exit 1 ;;
-    --tunnel) AUTO_MODE=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
+    --tunnel) AUTO=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
     --xray-balancer)
       [[ -n "${2:-}" ]] || { err "Использование: awg2 --xray-balancer random|roundRobin|leastPing|leastLoad|off"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       xray_installed || { err "Xray не установлен"; exit 1; }
       xray_balancer "$2" && exit 0 || exit 1 ;;
     --xray-observatory)
       [[ -n "${2:-}" && -n "${3:-}" ]] \
         || { err "Использование: awg2 --xray-observatory url|interval|concurrency ЗНАЧЕНИЕ"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       xray_observatory "$2" "$3" && exit 0 || exit 1 ;;
     --xray-ru-update)
       xray_ru_on || { info "РФ-правила Xray выключены — обновлять нечего"; exit 0; }
       xray_ru_update || exit 1
       info "Новые базы подхватятся при перезапуске туннеля Xray"
       exit 0 ;;
-    --wgobf) AUTO_MODE=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
-    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO_MODE=1; do_autoinstall; exit; } ;;
+    --wgobf) AUTO=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
+    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO=1; do_autoinstall; exit; } ;;
     *) err "Неизвестный аргумент: $1"; info "awg2 --help — список аргументов"; exit 1 ;;
   esac
 

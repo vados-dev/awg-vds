@@ -389,7 +389,7 @@ WorkingDirectory=$BOT_DIR
 # выше его. Не встало — панель всё равно стартует и проверяет адреса сама
 ExecStartPre=-$WEB_FW_SCRIPT apply
 ExecStart=$BOT_VENV_PY -m awgbot.web
-Environment=AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
+Environment=AWG_WEB_CONF=$WEB_DIR AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
 Environment=AWG_WEB_FW=$WEB_FW_SCRIPT AWG_WEB_NETS=$WEB_NETS_FILE
 Restart=on-failure
 RestartSec=5

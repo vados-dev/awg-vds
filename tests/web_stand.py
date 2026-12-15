@@ -47,7 +47,7 @@ with open(os.environ["AWG_WEB_CONF"], "w") as f:
 os.chmod(os.environ["AWG_WEB_CONF"], 0o600)
 web.CONF = __import__("pathlib").Path(os.environ["AWG_WEB_CONF"])
 web.LOG_FILE = __import__("pathlib").Path(os.environ["AWG_WEB_LOG"])
-web.SELF_DIR = __import__("pathlib").Path(os.environ["AWG_WEB_DIR"])
+web.SELF_DIR = __import__("pathlib").Path(os.environ["WEB_DIR"])
 web.CERT_FULL = __import__("pathlib").Path(os.environ["AWG_CERT_FULL"])
 web.CERT_KEY = __import__("pathlib").Path(os.environ["AWG_CERT_KEY"])
 

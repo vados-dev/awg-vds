@@ -173,7 +173,7 @@ _check_mtu_headroom() {
   (( safe > 1420 )) && safe=1420
   (( safe < 1280 )) && safe=1280
   warn "MTU $MTU не оставляет запаса: внешний пакет до $outer Б при пути 1500"
-  if (( AUTO_MODE )) || ask_yes "  Снизить MTU до $safe? [Y/n]: " y; then
+  if (( AUTO )) || ask_yes "  Снизить MTU до $safe? [Y/n]: " y; then
     MTU=$safe
     ok "MTU: $MTU"
   fi

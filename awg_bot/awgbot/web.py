@@ -51,13 +51,13 @@ from . import __version__, api, assets, instlink, panel, share
 
 log = logging.getLogger("awgbot.web")
 
-CONF = Path(os.environ.get("AWG_WEB_CONF", "/etc/awg-web.conf"))
+CONF = Path(os.environ.get("AWG_WEB_CONF", "/etc/VPN/configs/awg-web/awg-web.conf"))
 LOG_FILE = Path(os.environ.get("AWG_WEB_LOG", "/var/log/awg-web.log"))
-SELF_DIR = Path(os.environ.get("AWG_WEB_DIR", "/etc/awg-web"))
-CERT_FULL = Path(os.environ.get("AWG_CERT_FULL", "/etc/awg2/cert/fullchain.pem"))
-CERT_KEY = Path(os.environ.get("AWG_CERT_KEY", "/etc/awg2/cert/key.pem"))
+SELF_DIR = Path(os.environ.get("AWG_WEB_DIR", "/etc/VPN/configs/awg-web/awg-web"))
+CERT_FULL = Path(os.environ.get("AWG_CERT_FULL", "/etc/VPN/configs/awg-web/cert/fullchain.pem"))
+CERT_KEY = Path(os.environ.get("AWG_CERT_KEY", "/etc/VPN/configs/awg-web/cert/key.pem"))
 STATIC = Path(__file__).with_name("webapp")
-NETS_FILE = Path(os.environ.get("AWG_WEB_NETS", "/etc/awg-web/access.nets"))
+NETS_FILE = Path(os.environ.get("AWG_WEB_NETS", "/etc/VPN/configs/awg-web/access.nets"))
 FW_SCRIPT = os.environ.get("AWG_WEB_FW", "")
 FW_EVERY = 300                  # проверка правила доступа в файрволе
 COOKIE = "awg_web"

@@ -130,7 +130,7 @@ update_verify() {  # файл
     fi
     warn "Сборка $UPDATE_NEW вышла до подписей ($UPDATE_SIG_SINCE) — подлинность не проверить"
     if ! read_confirm "${Y}  Поставить без проверки подписи? (введи yes): ${N}"; then
-      (( AUTO_MODE )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
+      (( AUTO )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
       return 1
     fi
     return 0
@@ -261,7 +261,7 @@ update_channel_set() {  # stable|beta
 # стабильной — предложить бету. Только в меню: через API канал не меняется.
 update_offer_beta() {
   local sv
-  (( AUTO_MODE )) && return 0
+  (( AUTO )) && return 0
   [[ "$UPDATE_CHANNEL" == stable && -z "${AWG2_UPDATE_CHANNEL:-}" ]] || return 0
   sv=$(update_peek 2>/dev/null) || return 0
   (( 10#$(ver_num "$VERSION") > 10#$(ver_num "$sv") )) || return 0

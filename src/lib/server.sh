@@ -43,7 +43,7 @@ _ensure_dns() {
 _install_current_kernel() {
   local arch pkgs
   os_detect
-  arch=$(dpkg --print-architecture)
+  arch=$(uname-m)
   if [[ "$OS_ID" == debian ]]; then
     if [[ "$(uname -r)" == *-cloud-* ]]; then pkgs=("linux-image-cloud-$arch" "linux-headers-cloud-$arch")
     else pkgs=("linux-image-$arch" "linux-headers-$arch"); fi
@@ -129,7 +129,7 @@ do_install() {
     if [[ "$why" == *"нужна перезагрузка"* ]]; then warn "$why"; else warn "Нужна перезагрузка: $why"; fi
     if [[ "$why" == *"перезагрузка модуля"* ]]; then
       mod_reload || true
-    elif (( ! AUTO_MODE )) && ask_yes "  Перезагрузить сервер сейчас? [Y/n]: " y; then
+    elif (( ! AUTO )) && ask_yes "  Перезагрузить сервер сейчас? [Y/n]: " y; then
       ok "Перезагружаюсь. После — sudo awg2 → ${INSTALL_NEXT:-Сервер → Создать сервер}"
       sleep 2; reboot
     fi
@@ -206,13 +206,17 @@ setup_autostart() {
 
 # ── Запись конфигов ───────────────────────────────────────
 # Параметры создаваемого сервера (заполняются меню или --auto).
-S_PROFILE=lite S_PROTO=2.0 S_REGION=world S_DNS="1.1.1.1, 1.0.0.1" MTU=1280
+S_PROFILE=lite S_PROTO=3.1 S_REGION=world S_DNS="" MTU=1280
 S_NET="" S_PORT="" S_ENDPOINT_DOMAIN="" S_FIRST_CLIENT="" S_ENDPOINT_V6=0
 
 _postup_lines() {
-  local net="$1" dev="$2"
-  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -i ${AWG_IF} -j ACCEPT; iptables -C FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -o ${AWG_IF} -j ACCEPT"
-  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || true"
+  local dev="$1" mtu="$2" net="$3" port="$4" ipv6="$5"
+  echo "PostUp = ${AWG_SCRIPTS}/actions.sh up $dev $mtu $net $port $ipv6"
+  echo "PostDown = ${AWG_SCRIPTS}/actions.sh down $dev $mtu $net $port $ipv6"
+#  echo "PostUp = fwperm --add-port ${port}/udp && fwperm --add-rich-rule='rule family=ipv4 source address=${net} masquerade'" # && fwperm --add-rich-rule='rule family=ipv6 source address=fd42:42:42::0/24 masquerade'
+#  echo "PostDown = fwperm --remove-port ${port}/udp && fwperm --remove-rich-rule='rule family=ipv4 source address=${net} masquerade'" # && fwperm --remove-rich-rule='rule family=ipv6 source address=fd42:42:42::0/24 masquerade'
+#  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -i ${AWG_IF} -j ACCEPT; iptables -C FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -o ${AWG_IF} -j ACCEPT"
+#  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || true"
 }
 
 # Клиентский конфиг. $1 файл, $2 приватный ключ, $3 адрес, $4 psk, $5 DNS, $6 MTU,
@@ -233,7 +237,7 @@ write_client_conf() {
     echo "PublicKey = $srv_pub"
     echo "PresharedKey = $psk"
     echo "Endpoint = ${ep:-$(entry_direct)}"
-    echo "AllowedIPs = 0.0.0.0/0, ::/0"
+    echo "AllowedIPs = 0.0.0.0/0"
     echo "PersistentKeepalive = $(keepalive_for "$(server_proto)")"
   } | write_file "$f" 600
 }
@@ -284,12 +288,12 @@ conf_uplink_sync() {  # [force]
   (( up )) && { awg_up_diag || rc=1; }
   (( rc )) && return 1
   info "Внешний интерфейс сервера: $old → $dev (NAT в $SERVER_CONF)"
-  log_info "NAT awg0: $old → $dev"
+  log_info "NAT ${AWG_IF}: $old → $dev"
 }
 
-# Создаёт awg0.conf и первого клиента из S_* и выбранной мимикрии.
+# Создаёт ${AWG_IF}.conf и первого клиента из S_* и выбранной мимикрии.
 server_write() {
-  local net="$S_NET" base srv_priv cli_priv psk dev
+  local net="$S_NET" port="$S_PORT" ipv6="$S_ENDPOINT_V6" base srv_priv cli_priv psk dev
   base="${net%.*}"
   dev=$(uplink_iface) || { err "Не найден интерфейс маршрута по умолчанию"; return 1; }
   gen_awg_params "$S_PROFILE" "$S_PROTO" || return 1
@@ -308,11 +312,11 @@ server_write() {
     echo "[Interface]"
     echo "PrivateKey = $srv_priv"
     echo "Address = ${base}.1/24"
-    echo "ListenPort = $S_PORT"
+    echo "ListenPort = $port"
     echo "MTU = $MTU"
     echo "$AWG_PARAMS"
     echo ""
-    _postup_lines "$net" "$dev"
+    _postup_lines "$dev" "$MTU" "$net" "$port" "$ipv6"
     echo ""
     echo "[Peer]"
     echo "# $S_FIRST_CLIENT"
@@ -647,7 +651,7 @@ do_create_server() {
 # Неинтерактивная установка: компоненты, сервер и client1.
 # Переменные окружения: AWG_PROFILE=lite|pro, AWG_PROTO=2.0|3.1, AWG_PORT.
 do_autoinstall() {
-  AUTO_MODE=1
+  AUTO=1
   command -v awg &>/dev/null || do_install || exit 1
   if server_exists; then
     warn "Сервер уже создан — вывожу конфиг client1"

@@ -1,39 +1,90 @@
 set -o pipefail
 
-#-> Colors:
+### Colors:
+###########
 _c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b\033[0m" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
 
-# Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа,
-# запуск встроенного Python и генерация самостоятельных служебных скриптов.
+# Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа, запуск встроенного Python и генерация самостоятельных служебных скриптов.
+R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)"; W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
 
-R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)";
-W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
+#-> Dynamic vars:
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "${SELF}")"
+PARENT_DIR="$(dirname "${SELF_DIR}")"
 
-# Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров):
-# ни один шаг не должен ждать ввода.
-AUTO_MODE=0
+ME_SELF="${SELF##*/}"
+ME_CLEAN="${ME_SELF%.*}"
 
-ok()   { echo -e "${G}  √ $*${N}"; }
-err()  { echo -e "${R}  × $*${N}"; }
-warn() { echo -e "${Y}  ▲ $*${N}"; }
-info() { echo -e "${C}  → $*${N}"; }
+me_name="${0##*/}"
+PROGRAM="${me_name%.*/}"
+ARGS=( "$@" )
+
+DTSTAMP="$(date +'%Y%m%d%H%M')"
+
+#-> Static vars:
+# Выводить отладочные сообщения
+dbg=1
+# Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров): ни один шаг не должен ждать ввода.
+AUTO=0
+
+DEF_OK_RE="true|success|^0$"
+DEF_FAIL_RE="false|Error|^1$"
+OUT=""      # вывод последней команды из overlay_cmd
+RC=0        # реальный код последней команды из overlay_cmd
+#-> Переопределение бинарника awg (да любого другого).
+awg="${AWG_IF:-awg31}"
+#awg() { [ -f "$(which $awg)" ] >&2 || die "$awg not found"; $awg "$@"; }
+awg_quick="${awg}-quick"
+firewall="firewalld"
+
+cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
+
+ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$PROGRAM] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$PROGRAM] - $*!" >&2; printf '\n' >&2; }
+log()  { cecho sB " 📋 INFO: [$PROGRAM] - $*."; }
+info() { log $*; }
 dim()  { echo -e "${D}    $*${N}"; }
+die()  { cprintf sR " ❌ CRITICAL: [$PROGRAM] - $*!" >&2; printf '\n' >&2; exit 1; }
 
+#ok()   { echo -e "${G}  √ $*${N}"; } rr()  { echo -e "${R}  × $*${N}"; } warn() { echo -e "${Y}  ▲ $*${N}"; }
+#info() { echo -e "${C}  → $*${N}"; }
 
 LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-hdr() {
-  echo -e "${B}${LINE}${N}"
-  echo -e "  ${W}$*${N}"
-  echo -e "${B}${LINE}${N}"
+hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
+ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
+success_box() { ok_box $*; }
+answer_box() { cecho sY " ⚡ $*"; }
+prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
+confirm() {
+    local a
+    [ "${AUTO:-0}" = "1" ] && { log "Автоподтверждение: -y"; return 0; }
+    [ -t 0 ] || [ -t 1 ] || die "Нет интерактивного терминала — используйте -y"
+    while read -r -p "$(prompt_yn "${1:-Уверены?}" "${2:-n}")" a < /dev/tty; do
+        case "${a,,}" in
+            q|quit|exit)
+                warn "Выход по запросу пользователя"
+                cprintf sW " 🔚 Принято: выходим.\n" >&2
+                exit 0 ;;
+            y|yes)  return 0 ;;
+            "")     a="${2:-n}"; case "${a,,}" in y|yes) return 0;; *) warn "Отказ: пропускаем"; return 1;; esac ;;
+            n|no)   warn "Отказ: пропускаем"; return 1 ;;
+            *)      cprintf sY " ⚡ Понял только: y/yes, n/no, q/quit. Повторите.\n" >&2 ;;
+        esac
+    done || die "Поток ввода закрыт — используйте -y"
 }
 
-success_box() {
-  echo -e "${G}${LINE}${N}"
-  echo -e "  ${W}$*${N}"
-  echo -e "${G}${LINE}${N}"
-}
+#-> Агенту: tg_notify — одиночный sendMessage в чат ADMIN_ID из awg-bot.conf.
+#   Молчит при отсутствии конфига/переменных? НЕТ: die — промолчать нельзя, нечитаемая конфа проявится на первом же уведомлении молчанием.
+tg_notify()   { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_notify: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="$*" >/dev/null; }
+tg_ask()      { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
+
+ask() { local a d="${2:-Y}"; if [ -t 0 ]; then read -r -p "$(prompt_yn "${1:-Продолжить?}" "$d")" a < /dev/tty; a="${a:-$d}"; case "${a,,}" in y|yes) return 0;; *) return 1;; esac; else tg_ask "$1"; fi; }
+overlay_cmd() { local fork="$1"; shift; [ "$1" = "--" ] && shift; local out rc v msg; out="$("$@")"; rc=$?; RC=$rc; OUT="$out"; if [ "$fork" = "--" ]; then if [ "$rc" -eq 0 ] && [[ "$out" =~ (${DEF_OK_RE}) ]]; then v=0; msg="$out"; elif [ "$rc" -eq 0 ] && [ -z "$out" ]; then v=0; msg="успех без вывода"; elif [[ "$out" =~ (${DEF_FAIL_RE}) ]] || [ "$rc" -ne 0 ]; then v=1; msg="$out"; else [ "$dbg" -eq 1 ] && answer_box "Неожиданный вывод: ${out:-пусто}"; [ "${TG_NOTIFY:-0}" = 1 ] && tg_notify "${me_name}: неожиданный вывод: ${out:-пусто}"; v=1; msg=""; fi; [ "$v" -eq 0 ]; ok "$msg"; return "$v"; fi; [[ "$(declare -p "$fork" 2>/dev/null)" == "declare -A"* ]] || die "overlay_cmd: '$fork' — не ассоциативный массив"; local tk="${fork}[true]" fk="${fork}[false]" ak="${fork}[answer]"; local ok_re="${!tk}" fail_re="${!fk}" ans_re="${!ak}"; if [ "$rc" -eq 0 ] && [ -n "$ok_re" ] && [[ "$out" =~ ($ok_re) ]]; then v=0; elif [ -n "$fail_re" ] && [[ "$out" =~ ($fail_re) ]]; then v=1; elif [ "$rc" -ne 0 ]; then v=1; else v=2; fi; return "$v"; }
+input_cmd()   { [ "$dbg" -eq 1 ] && cmd "${@:3}"; overlay_cmd "$@"; }
+run_cmd()     { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
 
 # ── Журнал ────────────────────────────────────────────────
 log_to() { printf '[%s] [%s] %s\n' "$(date '+%F %T')" "$1" "${*:2}" >> "$LOG_FILE" 2>/dev/null || true; }
@@ -157,7 +208,7 @@ shown() { local s="${1//\\/\\\\}"; printf '%s' "$s" | tr '\000-\037\177' '?'; }
 # ask_yes "вопрос" [y|n] — то же как условие: if ask_yes ...; then
 ask_yes() {
   local __a
-  if (( AUTO_MODE )); then [[ "${2:-n}" == y ]]; return; fi
+  if (( AUTO )); then [[ "${2:-n}" == y ]]; return; fi
   read_yesno __a "$1" "${2:-}"
   [[ "$__a" == y ]]
 }
@@ -165,14 +216,14 @@ ask_yes() {
 # Подтверждение необратимого действия: только слово yes или да.
 read_confirm() {
   local __v
-  (( AUTO_MODE )) && return 1
+  (( AUTO )) && return 1
   _flush_stdin
   if ! read -r -p "$(echo -e "$1")" __v; then echo >&2; return 1; fi
   [[ "${__v,,}" == yes || "${__v,,}" == да ]]
 }
 
 pause() {
-  (( AUTO_MODE )) && return 0
+  (( AUTO )) && return 0
   local _
   read -r -p "$(echo -e "${C}  Enter для продолжения...${N}")" _ || true
 }

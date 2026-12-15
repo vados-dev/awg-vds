@@ -3,7 +3,7 @@
 # ── ОС ────────────────────────────────────────────────────
 # Поддерживаются Ubuntu 24.04+ и Debian 12+. На них проверена сборка модуля
 # через DKMS, наличие нужных заголовков ядра и поведение iptables (nft).
-OS_ID="" OS_VER="" OS_CODENAME="" OS_LABEL=""
+OS_ID=""; OS_VER=""; OS_CODENAME=""; OS_LABEL=""; os_type="";
 
 os_detect() {
   [[ -n "$OS_ID" ]] && return 0
@@ -19,22 +19,37 @@ os_detect() {
 
 # 0 — поддерживается; 1 — нет (причина в stdout).
 os_supported() {
-  os_detect || { echo "не удалось прочитать /etc/os-release"; return 1; }
-  local major="${OS_VER%%.*}"
-  case "$OS_ID" in
-    ubuntu)
-      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )) && return 0
-      echo "$OS_LABEL — нужна Ubuntu 24.04 или новее"
-      ;;
-    debian)
-      # testing/sid живут без VERSION_ID — это заведомо новее 12
-      [[ -z "$OS_VER" ]] && return 0
-      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 12 )) && return 0
-      echo "$OS_LABEL — нужен Debian 12 или новее"
-      ;;
-    *) echo "$OS_LABEL — поддерживаются только Ubuntu 24.04+ и Debian 12+" ;;
-  esac
-  return 1
+    # shellcheck disable=SC1091
+    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
+    version_ge() {
+        local a="$1" b="$2"
+        [[ "$a" == "$b" ]] && return 0
+        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
+        local i
+        for ((i = 0; i < ${#pb[@]}; i++)); do
+            local x="${pa[i]:-0}" y="${pb[i]:-0}"
+            ((10#${x:-0} > 10#${y:-0})) && return 0
+            ((10#${x:-0} < 10#${y:-0})) && return 1
+        done
+        return 0
+    }
+    case "$OS_ID" in
+        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
+        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
+        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
+        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
+        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
+    esac
+    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
+    if [[ "$os_type" == "rhel" ]]; then
+        SRC_DIR="/usr/src"
+        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
+        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
+    else
+        SRC_DIR="${SRC_DIR:-/usr/local/src}"
+        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
+    fi
 }
 
 # ── Пакеты ────────────────────────────────────────────────

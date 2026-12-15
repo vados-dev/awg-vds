@@ -14,40 +14,91 @@ VERSION_SHOW="$VERSION$BUILD"
 # ═════ core ═════
 set -o pipefail
 
-#-> Colors:
+### Colors:
+###########
 _c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
 if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b\033[0m" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
 
-# Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа,
-# запуск встроенного Python и генерация самостоятельных служебных скриптов.
+# Базовые примитивы: вывод, ввод, журнал, временные файлы, случайные числа, запуск встроенного Python и генерация самостоятельных служебных скриптов.
+R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)"; W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
 
-R="$(_c Rs)"; G="$(_c Gs)"; Y="$(_c Y)"; B="$(_c Bs)"; M="$(_c Ms)"; C="$(_c C)";
-W="$(_c Ws)"; D="$(_c Wsd)"; N=$(_c);
+#-> Dynamic vars:
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+SELF_DIR="$(dirname "${SELF}")"
+PARENT_DIR="$(dirname "${SELF_DIR}")"
 
-# Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров):
-# ни один шаг не должен ждать ввода.
-AUTO_MODE=0
+ME_SELF="${SELF##*/}"
+ME_CLEAN="${ME_SELF%.*}"
 
-ok()   { echo -e "${G}  √ $*${N}"; }
-err()  { echo -e "${R}  × $*${N}"; }
-warn() { echo -e "${Y}  ▲ $*${N}"; }
-info() { echo -e "${C}  → $*${N}"; }
+me_name="${0##*/}"
+PROGRAM="${me_name%.*/}"
+ARGS=( "$@" )
+
+DTSTAMP="$(date +'%Y%m%d%H%M')"
+
+#-> Static vars:
+# Выводить отладочные сообщения
+dbg=1
+# Неинтерактивный режим (--auto, --add-client, вызовы из бота и таймеров): ни один шаг не должен ждать ввода.
+AUTO=0
+
+DEF_OK_RE="true|success|^0$"
+DEF_FAIL_RE="false|Error|^1$"
+OUT=""      # вывод последней команды из overlay_cmd
+RC=0        # реальный код последней команды из overlay_cmd
+#-> Переопределение бинарника awg (да любого другого).
+awg="${AWG_IF:-awg31}"
+#awg() { [ -f "$(which $awg)" ] >&2 || die "$awg not found"; $awg "$@"; }
+awg_quick="${awg}-quick"
+firewall="firewalld"
+
+cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
+
+ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
+warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$PROGRAM] - $*." >&2; printf '\n' >&2; }
+err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$PROGRAM] - $*!" >&2; printf '\n' >&2; }
+log()  { cecho sB " 📋 INFO: [$PROGRAM] - $*."; }
+info() { log $*; }
 dim()  { echo -e "${D}    $*${N}"; }
+die()  { cprintf sR " ❌ CRITICAL: [$PROGRAM] - $*!" >&2; printf '\n' >&2; exit 1; }
 
+#ok()   { echo -e "${G}  √ $*${N}"; } rr()  { echo -e "${R}  × $*${N}"; } warn() { echo -e "${Y}  ▲ $*${N}"; }
+#info() { echo -e "${C}  → $*${N}"; }
 
 LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-hdr() {
-  echo -e "${B}${LINE}${N}"
-  echo -e "  ${W}$*${N}"
-  echo -e "${B}${LINE}${N}"
+hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
+ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
+success_box() { ok_box $*; }
+answer_box() { cecho sY " ⚡ $*"; }
+prompt_yn() { local s="[y/N/q]"; [ "${2,,}" = "y" ] && s="[Y/n/q]"; cprintf sW "$1 $s: "; }
+confirm() {
+    local a
+    [ "${AUTO:-0}" = "1" ] && { log "Автоподтверждение: -y"; return 0; }
+    [ -t 0 ] || [ -t 1 ] || die "Нет интерактивного терминала — используйте -y"
+    while read -r -p "$(prompt_yn "${1:-Уверены?}" "${2:-n}")" a < /dev/tty; do
+        case "${a,,}" in
+            q|quit|exit)
+                warn "Выход по запросу пользователя"
+                cprintf sW " 🔚 Принято: выходим.\n" >&2
+                exit 0 ;;
+            y|yes)  return 0 ;;
+            "")     a="${2:-n}"; case "${a,,}" in y|yes) return 0;; *) warn "Отказ: пропускаем"; return 1;; esac ;;
+            n|no)   warn "Отказ: пропускаем"; return 1 ;;
+            *)      cprintf sY " ⚡ Понял только: y/yes, n/no, q/quit. Повторите.\n" >&2 ;;
+        esac
+    done || die "Поток ввода закрыт — используйте -y"
 }
 
-success_box() {
-  echo -e "${G}${LINE}${N}"
-  echo -e "  ${W}$*${N}"
-  echo -e "${G}${LINE}${N}"
-}
+#-> Агенту: tg_notify — одиночный sendMessage в чат ADMIN_ID из awg-bot.conf.
+#   Молчит при отсутствии конфига/переменных? НЕТ: die — промолчать нельзя, нечитаемая конфа проявится на первом же уведомлении молчанием.
+tg_notify()   { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_notify: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="$*" >/dev/null; }
+tg_ask()      { [ -n "${BOT_TOKEN:-}" ] && [ -n "${ADMIN_ID:-}" ] || die "tg_ask: не заданы BOT_TOKEN/ADMIN_ID"; curl -s "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" -d chat_id="${ADMIN_ID}" -d text="${1:-Требуется подтверждение}" >/dev/null; die "tg_ask: ожидание ответа через getUpdates — не реализовано (заглушка)"; }
+
+ask() { local a d="${2:-Y}"; if [ -t 0 ]; then read -r -p "$(prompt_yn "${1:-Продолжить?}" "$d")" a < /dev/tty; a="${a:-$d}"; case "${a,,}" in y|yes) return 0;; *) return 1;; esac; else tg_ask "$1"; fi; }
+overlay_cmd() { local fork="$1"; shift; [ "$1" = "--" ] && shift; local out rc v msg; out="$("$@")"; rc=$?; RC=$rc; OUT="$out"; if [ "$fork" = "--" ]; then if [ "$rc" -eq 0 ] && [[ "$out" =~ (${DEF_OK_RE}) ]]; then v=0; msg="$out"; elif [ "$rc" -eq 0 ] && [ -z "$out" ]; then v=0; msg="успех без вывода"; elif [[ "$out" =~ (${DEF_FAIL_RE}) ]] || [ "$rc" -ne 0 ]; then v=1; msg="$out"; else [ "$dbg" -eq 1 ] && answer_box "Неожиданный вывод: ${out:-пусто}"; [ "${TG_NOTIFY:-0}" = 1 ] && tg_notify "${me_name}: неожиданный вывод: ${out:-пусто}"; v=1; msg=""; fi; [ "$v" -eq 0 ]; ok "$msg"; return "$v"; fi; [[ "$(declare -p "$fork" 2>/dev/null)" == "declare -A"* ]] || die "overlay_cmd: '$fork' — не ассоциативный массив"; local tk="${fork}[true]" fk="${fork}[false]" ak="${fork}[answer]"; local ok_re="${!tk}" fail_re="${!fk}" ans_re="${!ak}"; if [ "$rc" -eq 0 ] && [ -n "$ok_re" ] && [[ "$out" =~ ($ok_re) ]]; then v=0; elif [ -n "$fail_re" ] && [[ "$out" =~ ($fail_re) ]]; then v=1; elif [ "$rc" -ne 0 ]; then v=1; else v=2; fi; return "$v"; }
+input_cmd()   { [ "$dbg" -eq 1 ] && cmd "${@:3}"; overlay_cmd "$@"; }
+run_cmd()     { [ "$dbg" -eq 1 ] && cmd "$@"; "$@"; }
 
 # ── Журнал ────────────────────────────────────────────────
 log_to() { printf '[%s] [%s] %s\n' "$(date '+%F %T')" "$1" "${*:2}" >> "$LOG_FILE" 2>/dev/null || true; }
@@ -171,7 +222,7 @@ shown() { local s="${1//\\/\\\\}"; printf '%s' "$s" | tr '\000-\037\177' '?'; }
 # ask_yes "вопрос" [y|n] — то же как условие: if ask_yes ...; then
 ask_yes() {
   local __a
-  if (( AUTO_MODE )); then [[ "${2:-n}" == y ]]; return; fi
+  if (( AUTO )); then [[ "${2:-n}" == y ]]; return; fi
   read_yesno __a "$1" "${2:-}"
   [[ "$__a" == y ]]
 }
@@ -179,14 +230,14 @@ ask_yes() {
 # Подтверждение необратимого действия: только слово yes или да.
 read_confirm() {
   local __v
-  (( AUTO_MODE )) && return 1
+  (( AUTO )) && return 1
   _flush_stdin
   if ! read -r -p "$(echo -e "$1")" __v; then echo >&2; return 1; fi
   [[ "${__v,,}" == yes || "${__v,,}" == да ]]
 }
 
 pause() {
-  (( AUTO_MODE )) && return 0
+  (( AUTO )) && return 0
   local _
   read -r -p "$(echo -e "${C}  Enter для продолжения...${N}")" _ || true
 }
@@ -380,7 +431,11 @@ emit_script() {
 # Пути и константы. Все имена файлов совпадают с прежними версиями awg2:
 # новая версия подхватывает уже работающий сервер без миграции.
 
-VPN_CONFIGS="/etc/VPN/configs"
+SYSCONF_DIR="/etc"
+VPNCONF_DIR="${SYSCONF_DIR}/VPN"
+VPN_CONFIGS="${VPNCONF_DIR}/configs"
+VPN_HELPERS="${VPNCONF_DIR}/helpers"
+VPN_SCRIPTS="${VPN_HELPERS}/scripts"
 SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg-vds"
 LOG_FILE="/var/log/awg-vds-manager.log"
@@ -390,7 +445,8 @@ INSTALL_LOG="/var/log/awg-vds-install.log"
 AWG_DIR="/etc/amnezia/amneziawg"
 AWG_IF="${AWG_IFACE:-awg31}"
 SERVER_CONF="$AWG_DIR/${AWG_IF}.conf"
-AWG_CONF_DIR="$VPN_CONFIGS/${AWG_IF}"
+AWG_CONF_DIR="${VPN_CONFIGS}/${AWG_IF}"
+AWG_SCRIPTS="${VPN_SCRIPTS}/${AWG_IF}"
 CLIENT_DIR="${AWG_CONF_DIR}/clients"
 AUTOSTART_DROPIN="/etc/systemd/system/${AWG_IF}.service.d"
 MODULES_LOAD_FILE="/etc/modules-load.d/amneziawg.conf"
@@ -701,105 +757,15 @@ GH_MIRRORS=("" "https://ghproxy.net/" "https://gh-proxy.com/" "https://mirror.gh
 #shopt -s extglob
 #export LC_ALL=C
 
-#-> Colors:
-_c() { [ $# == 0 ] && printf "\e[0m" || printf "$1" | sed 's/\(.\)/\1;/g;s/\([SDIUFNHT]\)/2\1/g;s/\([KRGYBMCW]\)/3\1/g;s/\([krgybmcw]\)/4\1/g;y/SDIUFNHTsdiufnhtKRGYBMCWkrgybmcw/12345789123457890123456701234567/;s/^\(.*\);$/\\e[\1m/g'; }
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cecho() { printf "$(_c "$1")%b\033[0m\n" "$2"; }; ok_color() { cecho Gs "$*"; }; err_color() { cecho Rs "$*"; }; else cecho() { printf '%b\n' "$2"; }; ok_color() { echo "$*"; }; err_color() { echo "$*"; }; fi
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then cprintf() { printf "$(_c "$1")%b" "$2"; }; else cprintf() { printf '%b' "$2"; }; fi
-
-#-> Dynamic vars:
-SELF="$(readlink -f "${BASH_SOURCE[0]}")"
-SELF_DIR="$(dirname "${SELF}")"
-#PARENT_DIR="$(dirname "${SELF_DIR}")"
-
-ME_SELF="${SELF##*/}"
-ME_CLEAN="${ME_SELF%.*}"
-
-me_name="${0##*/}"
-ARGS=( "$@" )
-
-#-> Static vars:
-PROGRAM="${0##*/}"
-
-DTSTAMP="$(date +'%Y%m%d%H%M')"
-mod_tmp_ver="3.1-${DTSTAMP}"
-mod_branch="master"
-
-# State
-ACTION=""
-KERNEL="$(uname -r)"
-KERNEL_VERSION="$(uname -r)"
-MOD_BRANCH="${mod_branch}"
-LOCAL_BUILD=0
-NONINTERACTIVE=0
-#-> Переопределение бинарника awg (да любого другого).
-awg="${AWG_IF:-awg31}"
-#awg() { [ -f "$(which $awg)" ] >&2 || die "$awg not found"; $awg "$@"; }
-awg_quick="${awg}-quick"
-firewall="firewalld"
-
-# Common functions
-#LINE='━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━'
-#hdr() { cecho sB ${LINE}; cecho sW "  $*"; cecho sB ${LINE}; }
-#ok_box() { cecho sG ${LINE}; cecho sW "  $*"; cecho sG ${LINE}; }
-answer_box() { cecho sY " ⚡ $*"; }
-cmd() { cecho sY "[✨]#: $(printf '%q ' "$@")" >&2; }
-ok() { local rc="$?" m="${1:-}"; [ -z "$m" ] && m="rc=${rc}"; [ "$rc" -eq 0 ] && ok_color " √ $m" || err_color " ✘ $m"; return "$rc"; }
-log()  { cecho sB " 📋 INFO: [$me_name] - $*."; }
-warn() { cprintf sY " ⚡ WARN:" >&2; cprintf sW " [$me_name] - $*." >&2; printf '\n' >&2; }
-err()  { cprintf R  " ⚫ ERROR:" >&2; cprintf sW " [$me_name] - $*!" >&2; printf '\n' >&2; }
-#die()  { cprintf sR " ❌ CRITICAL: [$me_name] - $*!" >&2; printf '\n' >&2; exit 1; }
-prompt_yn() { local d="${2,,}"; [ "$d" = "y" ] && cprintf sW "$1 [Y/n]: " || cprintf sW "$1 [y/N]: "; }
-
 [ "$(id -u)" -eq 0 ] || die "Запускайте от root."
 
-os_type="";
-
-#awg() { cmd ${awg}; }
-#awg_quick() { cmd ${awg_quick}; }
-
-os_supported() {
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
-    version_ge() {
-        local a="$1" b="$2"
-        [[ "$a" == "$b" ]] && return 0
-        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
-        local i
-        for ((i = 0; i < ${#pb[@]}; i++)); do
-            local x="${pa[i]:-0}" y="${pb[i]:-0}"
-            ((10#${x:-0} > 10#${y:-0})) && return 0
-            ((10#${x:-0} < 10#${y:-0})) && return 1
-        done
-        return 0
-    }
-    case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || die "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || die "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || die "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || die "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || die "CentOS ${OS_VER}: проверялось на 9+!" ;;
-        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
-    esac
-    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
-    if [[ "$os_type" == "rhel" ]]; then
-        SRC_DIR="/usr/src"
-        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
-        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
-    else
-        SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
-    fi
-}
-readonly -f os_supported
-export -f os_supported
-
-_postup_lines() {
-    local net="$1" dev="$2"
-    echo "PostUp =" 2>/dev/null || true
-    echo "PostDown =" 2>/dev/null || true
-}
-readonly -f _postup_lines
-export -f _postup_lines
+#_postup_lines() {
+#    local net="$1" dev="$2"
+#    echo "PostUp =" 2>/dev/null || true
+#    echo "PostDown =" 2>/dev/null || true
+#}
+#readonly -f _postup_lines
+#export -f _postup_lines
 
 write_client_conf() {
   local f="$1" priv="$2" addr="$3" psk="$4" dns="$5" mtu="$6" ep="${7:-}" srv_pub
@@ -1059,7 +1025,7 @@ rhel_check_module() {
 # ── ОС ────────────────────────────────────────────────────
 # Поддерживаются Ubuntu 24.04+ и Debian 12+. На них проверена сборка модуля
 # через DKMS, наличие нужных заголовков ядра и поведение iptables (nft).
-OS_ID="" OS_VER="" OS_CODENAME="" OS_LABEL=""
+OS_ID=""; OS_VER=""; OS_CODENAME=""; OS_LABEL=""; os_type="";
 
 os_detect() {
   [[ -n "$OS_ID" ]] && return 0
@@ -1075,22 +1041,37 @@ os_detect() {
 
 # 0 — поддерживается; 1 — нет (причина в stdout).
 os_supported() {
-  os_detect || { echo "не удалось прочитать /etc/os-release"; return 1; }
-  local major="${OS_VER%%.*}"
-  case "$OS_ID" in
-    ubuntu)
-      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )) && return 0
-      echo "$OS_LABEL — нужна Ubuntu 24.04 или новее"
-      ;;
-    debian)
-      # testing/sid живут без VERSION_ID — это заведомо новее 12
-      [[ -z "$OS_VER" ]] && return 0
-      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 12 )) && return 0
-      echo "$OS_LABEL — нужен Debian 12 или новее"
-      ;;
-    *) echo "$OS_LABEL — поддерживаются только Ubuntu 24.04+ и Debian 12+" ;;
-  esac
-  return 1
+    # shellcheck disable=SC1091
+    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
+    version_ge() {
+        local a="$1" b="$2"
+        [[ "$a" == "$b" ]] && return 0
+        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
+        local i
+        for ((i = 0; i < ${#pb[@]}; i++)); do
+            local x="${pa[i]:-0}" y="${pb[i]:-0}"
+            ((10#${x:-0} > 10#${y:-0})) && return 0
+            ((10#${x:-0} < 10#${y:-0})) && return 1
+        done
+        return 0
+    }
+    case "$OS_ID" in
+        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
+        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
+        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
+        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
+        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
+    esac
+    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
+    if [[ "$os_type" == "rhel" ]]; then
+        SRC_DIR="/usr/src"
+        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
+        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
+    else
+        SRC_DIR="${SRC_DIR:-/usr/local/src}"
+        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
+    fi
 }
 
 # ── Пакеты ────────────────────────────────────────────────
@@ -2365,7 +2346,7 @@ mod_reload() {
   ifaces=$(awg_ifaces | tr '\n' ' ')
   echo -e "  ${D}юниты: ${units:-нет}; интерфейсы: ${ifaces:-нет}${N}"
   warn "Туннели лягут на несколько секунд, клиенты переподключатся сами"
-  (( AUTO_MODE )) || ask_yes "  Перезагрузить модуль сейчас? [Y/n]: " y || { info "Отменено"; return 1; }
+  (( AUTO )) || ask_yes "  Перезагрузить модуль сейчас? [Y/n]: " y || { info "Отменено"; return 1; }
 
   cmd="for u in $units; do systemctl stop \"\$u\"; done
 for i in $ifaces; do ip link show \"\$i\" >/dev/null 2>&1 && { awg-quick down \"\$i\" 2>/dev/null || ip link del \"\$i\"; }; done
@@ -2865,7 +2846,7 @@ _check_mtu_headroom() {
   (( safe > 1420 )) && safe=1420
   (( safe < 1280 )) && safe=1280
   warn "MTU $MTU не оставляет запаса: внешний пакет до $outer Б при пути 1500"
-  if (( AUTO_MODE )) || ask_yes "  Снизить MTU до $safe? [Y/n]: " y; then
+  if (( AUTO )) || ask_yes "  Снизить MTU до $safe? [Y/n]: " y; then
     MTU=$safe
     ok "MTU: $MTU"
   fi
@@ -3237,7 +3218,7 @@ _ensure_dns() {
 _install_current_kernel() {
   local arch pkgs
   os_detect
-  arch=$(dpkg --print-architecture)
+  arch=$(uname-m)
   if [[ "$OS_ID" == debian ]]; then
     if [[ "$(uname -r)" == *-cloud-* ]]; then pkgs=("linux-image-cloud-$arch" "linux-headers-cloud-$arch")
     else pkgs=("linux-image-$arch" "linux-headers-$arch"); fi
@@ -3323,7 +3304,7 @@ do_install() {
     if [[ "$why" == *"нужна перезагрузка"* ]]; then warn "$why"; else warn "Нужна перезагрузка: $why"; fi
     if [[ "$why" == *"перезагрузка модуля"* ]]; then
       mod_reload || true
-    elif (( ! AUTO_MODE )) && ask_yes "  Перезагрузить сервер сейчас? [Y/n]: " y; then
+    elif (( ! AUTO )) && ask_yes "  Перезагрузить сервер сейчас? [Y/n]: " y; then
       ok "Перезагружаюсь. После — sudo awg2 → ${INSTALL_NEXT:-Сервер → Создать сервер}"
       sleep 2; reboot
     fi
@@ -3400,13 +3381,17 @@ setup_autostart() {
 
 # ── Запись конфигов ───────────────────────────────────────
 # Параметры создаваемого сервера (заполняются меню или --auto).
-S_PROFILE=lite S_PROTO=2.0 S_REGION=world S_DNS="1.1.1.1, 1.0.0.1" MTU=1280
+S_PROFILE=lite S_PROTO=3.1 S_REGION=world S_DNS="" MTU=1280
 S_NET="" S_PORT="" S_ENDPOINT_DOMAIN="" S_FIRST_CLIENT="" S_ENDPOINT_V6=0
 
 _postup_lines() {
-  local net="$1" dev="$2"
-  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -i ${AWG_IF} -j ACCEPT; iptables -C FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -o ${AWG_IF} -j ACCEPT"
-  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || true"
+  local dev="$1" mtu="$2" net="$3" port="$4" ipv6="$5"
+  echo "PostUp = ${AWG_SCRIPTS}/actions.sh up $dev $mtu $net $port $ipv6"
+  echo "PostDown = ${AWG_SCRIPTS}/actions.sh down $dev $mtu $net $port $ipv6"
+#  echo "PostUp = fwperm --add-port ${port}/udp && fwperm --add-rich-rule='rule family=ipv4 source address=${net} masquerade'" # && fwperm --add-rich-rule='rule family=ipv6 source address=fd42:42:42::0/24 masquerade'
+#  echo "PostDown = fwperm --remove-port ${port}/udp && fwperm --remove-rich-rule='rule family=ipv4 source address=${net} masquerade'" # && fwperm --remove-rich-rule='rule family=ipv6 source address=fd42:42:42::0/24 masquerade'
+#  echo "PostUp = echo 1 > /proc/sys/net/ipv4/ip_forward; iptables -t nat -C POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $net -o $dev -j MASQUERADE; iptables -C FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -i ${AWG_IF} -j ACCEPT; iptables -C FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || iptables -I FORWARD -o ${AWG_IF} -j ACCEPT"
+#  echo "PostDown = iptables -t nat -D POSTROUTING -s $net -o $dev -j MASQUERADE 2>/dev/null || true; iptables -D FORWARD -i ${AWG_IF} -j ACCEPT 2>/dev/null || true; iptables -D FORWARD -o ${AWG_IF} -j ACCEPT 2>/dev/null || true"
 }
 
 # Клиентский конфиг. $1 файл, $2 приватный ключ, $3 адрес, $4 psk, $5 DNS, $6 MTU,
@@ -3427,7 +3412,7 @@ write_client_conf() {
     echo "PublicKey = $srv_pub"
     echo "PresharedKey = $psk"
     echo "Endpoint = ${ep:-$(entry_direct)}"
-    echo "AllowedIPs = 0.0.0.0/0, ::/0"
+    echo "AllowedIPs = 0.0.0.0/0"
     echo "PersistentKeepalive = $(keepalive_for "$(server_proto)")"
   } | write_file "$f" 600
 }
@@ -3478,12 +3463,12 @@ conf_uplink_sync() {  # [force]
   (( up )) && { awg_up_diag || rc=1; }
   (( rc )) && return 1
   info "Внешний интерфейс сервера: $old → $dev (NAT в $SERVER_CONF)"
-  log_info "NAT awg0: $old → $dev"
+  log_info "NAT ${AWG_IF}: $old → $dev"
 }
 
-# Создаёт awg0.conf и первого клиента из S_* и выбранной мимикрии.
+# Создаёт ${AWG_IF}.conf и первого клиента из S_* и выбранной мимикрии.
 server_write() {
-  local net="$S_NET" base srv_priv cli_priv psk dev
+  local net="$S_NET" port="$S_PORT" ipv6="$S_ENDPOINT_V6" base srv_priv cli_priv psk dev
   base="${net%.*}"
   dev=$(uplink_iface) || { err "Не найден интерфейс маршрута по умолчанию"; return 1; }
   gen_awg_params "$S_PROFILE" "$S_PROTO" || return 1
@@ -3502,11 +3487,11 @@ server_write() {
     echo "[Interface]"
     echo "PrivateKey = $srv_priv"
     echo "Address = ${base}.1/24"
-    echo "ListenPort = $S_PORT"
+    echo "ListenPort = $port"
     echo "MTU = $MTU"
     echo "$AWG_PARAMS"
     echo ""
-    _postup_lines "$net" "$dev"
+    _postup_lines "$dev" "$MTU" "$net" "$port" "$ipv6"
     echo ""
     echo "[Peer]"
     echo "# $S_FIRST_CLIENT"
@@ -3841,7 +3826,7 @@ do_create_server() {
 # Неинтерактивная установка: компоненты, сервер и client1.
 # Переменные окружения: AWG_PROFILE=lite|pro, AWG_PROTO=2.0|3.1, AWG_PORT.
 do_autoinstall() {
-  AUTO_MODE=1
+  AUTO=1
   command -v awg &>/dev/null || do_install || exit 1
   if server_exists; then
     warn "Сервер уже создан — вывожу конфиг client1"
@@ -7277,7 +7262,7 @@ dns_install() {  # [force] — включить поверх стороннег�
     warn "На сервере уже работает DNS-сервис:"
     sed 's/^/    /' <<< "$busy"
     if ! ask_yes "  Всё равно включить перехват? [y/N]: " n; then
-      (( AUTO_MODE )) && { err "Порт 53/853 занят другим DNS — перехват не включён"; return 1; }
+      (( AUTO )) && { err "Порт 53/853 занят другим DNS — перехват не включён"; return 1; }
       return 0
     fi
   fi
@@ -10934,7 +10919,7 @@ xray_diagnose() {
   mapfile -t bad < <(xray_bad_outbounds)
   if (( ${#bad[@]} )); then
     warn "Эта сборка Xray не принимает выходы: ${bad[*]}"
-    if (( AUTO_MODE )); then info "Убрать их — «Починить конфиг»"
+    if (( AUTO )); then info "Убрать их — «Починить конфиг»"
     elif ask_yes "  Удалить их из конфига? [Y/n]: " y; then xray_fix; fi
   else
     info "Выходы по отдельности принимаются — дело в маршрутизации."
@@ -12325,7 +12310,7 @@ _restore_hooks() {  # конфиг [разрешённые команды…]
   [[ -n "$bad" ]] || return 0
   warn "В ${conf##*/} из бэкапа — команды, которые выполнятся от root при запуске:"
   sed 's/^/    /; s/\t/ = /' <<< "$bad"
-  if (( ! AUTO_MODE )) && ask_yes "  Оставить их? Только если ты сам их туда вписал [y/N]: " n; then
+  if (( ! AUTO )) && ask_yes "  Оставить их? Только если ты сам их туда вписал [y/N]: " n; then
     warn "Команды оставлены"
     return 0
   fi
@@ -12812,7 +12797,7 @@ update_verify() {  # файл
     fi
     warn "Сборка $UPDATE_NEW вышла до подписей ($UPDATE_SIG_SINCE) — подлинность не проверить"
     if ! read_confirm "${Y}  Поставить без проверки подписи? (введи yes): ${N}"; then
-      (( AUTO_MODE )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
+      (( AUTO )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
       return 1
     fi
     return 0
@@ -12943,7 +12928,7 @@ update_channel_set() {  # stable|beta
 # стабильной — предложить бету. Только в меню: через API канал не меняется.
 update_offer_beta() {
   local sv
-  (( AUTO_MODE )) && return 0
+  (( AUTO )) && return 0
   [[ "$UPDATE_CHANNEL" == stable && -z "${AWG2_UPDATE_CHANNEL:-}" ]] || return 0
   sv=$(update_peek 2>/dev/null) || return 0
   (( 10#$(ver_num "$VERSION") > 10#$(ver_num "$sv") )) || return 0
@@ -13847,7 +13832,7 @@ WorkingDirectory=$BOT_DIR
 # выше его. Не встало — панель всё равно стартует и проверяет адреса сама
 ExecStartPre=-$WEB_FW_SCRIPT apply
 ExecStart=$BOT_VENV_PY -m awgbot.web
-Environment=AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
+Environment=AWG_WEB_CONF=$WEB_DIR AWG_WEB_CONF=$WEB_CONF AWG_WEB_LOG=$WEB_LOG AWG2_BIN=$SCRIPT_PATH AWG_BOT_CONF=$BOT_CONF PYTHONUNBUFFERED=1
 Environment=AWG_WEB_FW=$WEB_FW_SCRIPT AWG_WEB_NETS=$WEB_NETS_FILE
 Restart=on-failure
 RestartSec=5
@@ -16481,7 +16466,7 @@ _api_job_prepare() {
 
 api_main() {
   local rc=0 envelope
-  AUTO_MODE=1 API_MODE=1
+  AUTO=1 API_MODE=1
   API_SELF=$(readlink -f "$0")
   API_JOBS="$STATE_DIR/jobs" API_LOCK="$STATE_DIR/api.lock"
   if ! command -v python3 &>/dev/null; then
@@ -16611,29 +16596,29 @@ main() {
     --status) do_status; exit 0 ;;
     --post-update) post="${2:-?}" ;;
     --interactive) ;;
-    --auto|-auto) AUTO_MODE=1; do_autoinstall; exit ;;
+    --auto|-auto) AUTO=1; do_autoinstall; exit ;;
     --add-client)
       [[ -n "${2:-}" ]] || { err "Использование: awg2 --add-client ИМЯ"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       client_create "$2" && exit 0 || exit 1 ;;
-    --tunnel) AUTO_MODE=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
+    --tunnel) AUTO=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
     --xray-balancer)
       [[ -n "${2:-}" ]] || { err "Использование: awg2 --xray-balancer random|roundRobin|leastPing|leastLoad|off"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       xray_installed || { err "Xray не установлен"; exit 1; }
       xray_balancer "$2" && exit 0 || exit 1 ;;
     --xray-observatory)
       [[ -n "${2:-}" && -n "${3:-}" ]] \
         || { err "Использование: awg2 --xray-observatory url|interval|concurrency ЗНАЧЕНИЕ"; exit 1; }
-      AUTO_MODE=1
+      AUTO=1
       xray_observatory "$2" "$3" && exit 0 || exit 1 ;;
     --xray-ru-update)
       xray_ru_on || { info "РФ-правила Xray выключены — обновлять нечего"; exit 0; }
       xray_ru_update || exit 1
       info "Новые базы подхватятся при перезапуске туннеля Xray"
       exit 0 ;;
-    --wgobf) AUTO_MODE=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
-    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO_MODE=1; do_autoinstall; exit; } ;;
+    --wgobf) AUTO=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
+    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO=1; do_autoinstall; exit; } ;;
     *) err "Неизвестный аргумент: $1"; info "awg2 --help — список аргументов"; exit 1 ;;
   esac
 
@@ -24025,5 +24010,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=e6daeeb0d5c7ae50
+_BUILD_SUM=081b500ceb3a4d08
 main "$@"

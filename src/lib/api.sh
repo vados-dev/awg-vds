@@ -1465,7 +1465,7 @@ _api_job_prepare() {
 
 api_main() {
   local rc=0 envelope
-  AUTO_MODE=1 API_MODE=1
+  AUTO=1 API_MODE=1
   API_SELF=$(readlink -f "$0")
   API_JOBS="$STATE_DIR/jobs" API_LOCK="$STATE_DIR/api.lock"
   if ! command -v python3 &>/dev/null; then
