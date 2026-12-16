@@ -20,7 +20,7 @@ os_detect() {
 # 0 — поддерживается; 1 — нет (причина в stdout).
 os_supported() {
     # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
+    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; return 1; }
     version_ge() {
         local a="$1" b="$2"
         [[ "$a" == "$b" ]] && return 0
@@ -34,7 +34,7 @@ os_supported() {
         return 0
     }
     case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "ubuntu") version_ge "$OS_VER" "24" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
         "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
         "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
         "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
