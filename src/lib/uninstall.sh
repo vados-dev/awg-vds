@@ -81,7 +81,7 @@ do_uninstall() {
   local del_bot=n del_wgobf=n del_web=n del_self=n del_src=n opts src=() d
   hdr "Удаление AWG Toolza"
   warn "Будет удалено:"
-  echo -e "  ${R}—${N} сервер awg0, его клиенты и автозапуск"
+  echo -e "  ${R}—${N} сервер ${AWG_IF}, его клиенты и автозапуск"
   echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
   echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
   echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"

@@ -1,4 +1,4 @@
-# Сервер awg0: установка компонентов, создание, запуск, ремонт,
+# Сервер ${AWG_IF}: установка компонентов, создание, запуск, ремонт,
 # перегенерация параметров и смена версии протокола.
 
 # ── Установка компонентов ─────────────────────────────────
@@ -197,10 +197,10 @@ awg_up_diag() {
 
 setup_autostart() {
   mkdir -p "$AUTOSTART_DROPIN"
-  printf '[Service]\nExecStart=\nExecStart=/usr/bin/awg-quick up awg0\n' \
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/awg-quick up ${AWG_IF}\n' \
     | write_file "$AUTOSTART_DROPIN/override.conf" 644
   systemctl daemon-reload
-  systemctl enable awg-quick@${AWG_IF} &>/dev/null || warn "Не удалось включить автозапуск awg0"
+  systemctl enable awg-quick@${AWG_IF} &>/dev/null || warn "Не удалось включить автозапуск ${AWG_IF}"
   mod_autoload
 }
 
@@ -258,7 +258,7 @@ proto31_cached() {
   return "$rc"
 }
 
-# Внешний интерфейс в правиле NAT awg0.conf — аплинк, на котором создан сервер.
+# Внешний интерфейс в правиле NAT ${AWG_IF}.conf — аплинк, на котором создан сервер.
 conf_uplink() {
   [[ -f "$SERVER_CONF" ]] || return 1
   sed -nE 's/^PostUp *=.*POSTROUTING -s [^ ]+ -o ([^ ]+) -j MASQUERADE.*/\1/p' "$SERVER_CONF" | head -1 | grep .
@@ -272,7 +272,7 @@ conf_uplink() {
 # туннель). Восстановление бэкапа (force) переносит всегда: интерфейс с тем
 # же именем на новом VPS может быть совсем другим (приватный eth0). Поднятый
 # ${AWG_IF} опускается до правки — его PostDown снимает старое правило NAT, иначе
-# оно оставалось в iptables — и поднимается снова. 0 — awg0.conf поправлен.
+# оно оставалось в iptables — и поднимается снова. 0 — ${AWG_IF}.conf поправлен.
 conf_uplink_sync() {  # [force]
   local old dev up=0 rc=0
   old=$(conf_uplink) || return 1
@@ -677,7 +677,7 @@ server_reboot() {
 # ── Перезапуск и ремонт ───────────────────────────────────
 do_restart() {
   server_exists || { err "Сервер не создан"; return 1; }
-  info "Перезапуск awg0..."
+  info "Перезапуск ${AWG_IF}..."
   server_restart && ok "${AWG_IF} перезапущен"
 }
 
@@ -773,13 +773,13 @@ do_repair() {
   old=$(conf_uplink || true)
   if [[ -n "$dev" && -n "$old" && "$old" != "$dev" ]]; then
     if ip link show "$old" &>/dev/null; then
-      info "NAT в awg0.conf — на $old (маршрут по умолчанию — через $dev): оставляю как настроено"
+      info "NAT в ${AWG_IF}.conf — на $old (маршрут по умолчанию — через $dev): оставляю как настроено"
     else
-      _issue "NAT в awg0.conf — на $old, такого интерфейса нет; выход сервера — $dev"
+      _issue "NAT в ${AWG_IF}.conf — на $old, такого интерфейса нет; выход сервера — $dev"
       conf_uplink_sync && _fixed "NAT перенесён на $dev"
     fi
   fi
-  # NAT проверяется на интерфейсе из awg0.conf: выбранный сознательно не
+  # NAT проверяется на интерфейсе из ${AWG_IF}.conf: выбранный сознательно не
   # перебивается правилом на аплинк по умолчанию
   old=$(conf_uplink || true); [[ -n "$old" ]] && ip link show "$old" &>/dev/null && dev="$old"
   if [[ -n "$dev" && -n "$net" ]]; then
@@ -790,7 +790,7 @@ do_repair() {
   [[ "$perm" == 600 ]] || { _issue "Права $SERVER_CONF = $perm"; chmod 600 "$SERVER_CONF" && _fixed "Права 600"; }
   perm=$(stat -c %a "$AWG_DIR")
   [[ "$perm" == 700 ]] || { _issue "Права $AWG_DIR = $perm"; chmod 700 "$AWG_DIR" && _fixed "Права 700"; }
-  unit_enabled awg-quick@${AWG_IF} || { _issue "Нет автозапуска awg0"; setup_autostart && _fixed "Автозапуск включён"; }
+  unit_enabled awg-quick@${AWG_IF} || { _issue "Нет автозапуска ${AWG_IF} "; setup_autostart && _fixed "Автозапуск включён"; }
 
   echo ""
   if (( REPAIR_ISSUES == 0 )); then success_box "Всё в порядке"
@@ -1086,7 +1086,7 @@ do_reset_server() {
   server_exists || { info "Сервер не создан"; return 0; }
   echo ""
   hdr "Сброс сервера"
-  warn "Будут удалены awg0, $SERVER_CONF и все клиенты ($(client_files | wc -l))."
+  warn "Будут удалены ${AWG_IF}, $SERVER_CONF и все клиенты ($(client_files | wc -l))."
   info "Компоненты и бэкапы остаются; авто-бэкап будет сделан."
   read_confirm "${R}  Подтверди сброс (введи yes): ${N}" || { info "Отменено"; return 0; }
   server_reset

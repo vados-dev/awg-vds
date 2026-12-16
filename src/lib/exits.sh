@@ -410,7 +410,7 @@ _exits_write_unit() {
   write_unit "$EXITS_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — маршруты клиентов через exit-ноды
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 
 [Service]

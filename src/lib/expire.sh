@@ -185,7 +185,7 @@ expire_install() {
   write_unit awg2-expire.service <<EOF
 [Unit]
 Description=AWG Toolza — сроки и трафик клиентов
-After=awg-quick@awg0.service network-online.target
+After=awg-quick@${AWG_IF}.service network-online.target
 
 [Service]
 Type=oneshot

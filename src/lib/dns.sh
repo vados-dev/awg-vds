@@ -6,7 +6,7 @@
 #
 # DoT (853) режется в mangle PREROUTING, а не в FORWARD: PostUp сервера
 # вставляет «FORWARD -i ${AWG_IF} -j ACCEPT» первым правилом при каждом подъёме
-# awg0, и DROP ниже него никогда не срабатывал бы.
+# ${AWG_IF}, и DROP ниже него никогда не срабатывал бы.
 
 DNS_TAG="awg2-dns"
 DNS_UNIT="dnscrypt-proxy.service"
@@ -138,7 +138,7 @@ _dns_emit_helpers() {
   write_unit awg-dns-persist.service <<EOF
 [Unit]
 Description=AWG Toolza — перехват DNS клиентов в dnscrypt-proxy
-After=network-online.target awg-quick@awg0.service $DNS_UNIT
+After=network-online.target awg-quick@${AWG_IF}.service $DNS_UNIT
 Wants=network-online.target
 
 [Service]

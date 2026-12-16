@@ -125,7 +125,7 @@ _tunfail_emit() {
   write_unit "$TUNFAIL_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — если туннель упал: клиенты туннелей в режиме «блокировать» не уходят напрямую
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 
 [Service]

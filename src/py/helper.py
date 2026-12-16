@@ -69,7 +69,7 @@ def write_atomic(path, text, mode=0o600):
         raise
 
 
-# ════════════════════════ awg0.conf ════════════════════════
+# ════════════════════════ ${AWG_IF}.conf ════════════════════════
 # Блок [Peer] может нести служебные комментарии «# ключ=значение»
 # (mimicry, expires, orig_ips, note — последнюю пишет бот). Имя клиента —
 # первый комментарий без «=»: валидатор имён этот знак не пропускает.
@@ -165,9 +165,9 @@ def cmd_meta_set(conf, name, key, value):
 # ════════════════════════ Точки входа ════════════════════════
 # Клиент подключается не к серверу напрямую, а через сервер-вход (каскад,
 # проброс порта): в его конфиге Endpoint — адрес входа. Список — метки шапки
-# awg0.conf «# AWG_ENTRY=имя|хост:порт», вход для новых клиентов —
+# ${AWG_IF}.conf «# AWG_ENTRY=имя|хост:порт», вход для новых клиентов —
 # «# AWG_ENTRY_DEFAULT=имя», вход клиента — метка пира «# entry=имя». Всё в
-# awg0.conf — в любом бэкапе вместе с клиентами. Пустое имя — напрямую.
+# ${AWG_IF}.conf — в любом бэкапе вместе с клиентами. Пустое имя — напрямую.
 ENTRY_KEY, ENTRY_DEF = "AWG_ENTRY", "AWG_ENTRY_DEFAULT"
 ENTRY_NAME = re.compile(r"[^\W_][\w .-]{0,23}")
 ENTRY_MAX = 20
@@ -176,7 +176,7 @@ HOST_RE = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 
 def entries_read(head):
-    """Шапка awg0.conf → [(имя, хост:порт)], имя входа по умолчанию."""
+    """Шапка ${AWG_IF}.conf → [(имя, хост:порт)], имя входа по умолчанию."""
     ents, default = [], ""
     for line in head.splitlines():
         if line.lstrip().startswith("["):
@@ -838,7 +838,7 @@ class Traffic:
 
     def apply(self, counters, ifindex=""):
         """Прирост счётчиков с прошлого раза — в сегодняшний день. Новый
-        интерфейс (другой ifindex — awg0 пересоздан) или счётчик меньше
+        интерфейс (другой ifindex — ${AWG_IF} пересоздан) или счётчик меньше
         прежнего — отсчёт с нуля. Самый первый проход только запоминает
         счётчики: накопленное до учёта к сегодняшнему дню не относится."""
         if self.fresh and not counters:
@@ -980,7 +980,7 @@ def _meta_guard(b, suspend, aip, now, name, release=True):
     → (блок, AllowedIPs, событие или ""). Пустых полей в событиях нет — «-»:
     read с IFS=таб схлопнул бы их. release=False — только блокировать:
     expire-check снимать не должен — исчерпавшего лимит traffic-tick
-    заблокировал бы снова, но уже после того, как awg0 его пропустил."""
+    заблокировал бы снова, но уже после того, как ${AWG_IF} его пропустил."""
     hard = [k for k in bad_meta(b) if k in META_HARD]
     by = peer_meta(b, "blocked_by")
     if hard:
@@ -1242,7 +1242,7 @@ def _wgobf_names(conf):
 
 
 def cmd_traffic_now(conf, transfer, wconf="", wtransfer=""):
-    """Счётчики awg0 сейчас — для живой скорости в панели: время (с долями
+    """Счётчики ${AWG_IF} сейчас — для живой скорости в панели: время (с долями
     секунды) и {имя: [приём, отдача]}; клиенты WG + обфускатора (wgobf0) —
     отдельно в wpeers, имена у них свои. Только чтение, база трафика не трогается."""
     _, peers = split_peers(read(conf))
@@ -2957,7 +2957,7 @@ def _first_ip(value):
 
 
 def cmd_clients_json(conf, dump, client_dir, warp, xray, exits, db=""):
-    """Клиенты awg0 со статистикой `awg show dump`, туннелями и трафиком за
+    """Клиенты ${AWG_IF} со статистикой `awg show dump`, туннелями и трафиком за
     месяц и по лимиту — для бота."""
     head, peers = split_peers(read(conf))
     entries = dict(entries_read(head)[0])
@@ -4279,7 +4279,7 @@ def amnezia_model(conf_text, table_text, host_port=""):
 
 def _amn_load(dir_):
     conf = ""
-    for n in ("awg0.conf", "wg0.conf"):
+    for n in ("${AWG_IF}.conf", "wg0.conf"):
         f = os.path.join(dir_, n)
         if os.path.isfile(f):
             conf = read(f)
@@ -4306,7 +4306,7 @@ def cmd_amnezia_scan(dir_, container="", running="0", blockers="", notes=""):
                       "blockers": [b for b in blockers.split(",") if b]}, ensure_ascii=False))
 
 
-AMN_BLOCK = {"server": "сервер Тулзы уже создан — перенос только на сервер без своего awg0",
+AMN_BLOCK = {"server": "сервер Тулзы уже создан — перенос только на сервер без своего ${AWG_IF}",
              "components": "сначала установи компоненты (Сервер → Установить компоненты)",
              "proto": "модуль ядра не умеет эту версию AWG — обнови модуль"}
 

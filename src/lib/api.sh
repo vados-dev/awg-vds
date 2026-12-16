@@ -323,7 +323,7 @@ _api_clients() {
 }
 
 # clients del a,b,c — как «Удалить → Несколько по именам» в меню: копия
-# awg0.conf рядом, затем по одному. data — список удалённых.
+# ${AWG_IF}.conf рядом, затем по одному. data — список удалённых.
 _api_clients_del() {
   local n pub names=() gone=() parts=()
   [[ -n "${1:-}" ]] || { _api_usage "clients del ИМЯ,ИМЯ..."; return; }
@@ -486,7 +486,7 @@ _api_traffic() {
       py traffic-daily "$SERVER_CONF" "$TRAFFIC_DB" "$tr" "$name" "$days" > "$API_DATA" ;;
     now)
       # Счётчики прямо сейчас — панель считает по ним живую скорость:
-      # клиенты awg0 и отдельно клиенты WG + обфускатора (wgobf0)
+      # клиенты ${AWG_IF} и отдельно клиенты WG + обфускатора (wgobf0)
       server_exists || { err "Сервер не создан"; return 1; }
       mktmp tr || return 1
       mktmp wtr || return 1
