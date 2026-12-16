@@ -5,7 +5,7 @@
 # ненулевая команда обрывала бы скрипт посреди настройки сети.
 set -uo pipefail
 
-VERSION="v1.2.69-vds"
+VERSION="v1.3.0-vds"
 # Буква тестовой сборки (AWG_BUILD=b ./build.sh): видна в меню, боте и панели,
 # в сравнении версий не участвует. У выпущенной сборки пусто.
 BUILD=""
@@ -761,14 +761,6 @@ GH_MIRRORS=("" "https://ghproxy.net/" "https://gh-proxy.com/" "https://mirror.gh
 
 [ "$(id -u)" -eq 0 ] || die "Запускайте от root."
 
-#_postup_lines() {
-#    local net="$1" dev="$2"
-#    echo "PostUp =" 2>/dev/null || true
-#    echo "PostDown =" 2>/dev/null || true
-#}
-#readonly -f _postup_lines
-#export -f _postup_lines
-
 write_client_conf() {
   local f="$1" priv="$2" addr="$3" psk="$4" dns="$5" mtu="$6" ep="${7:-}" srv_pub
   srv_pub=$(conf_iface_get PrivateKey | awg pubkey) || return 1
@@ -1044,7 +1036,7 @@ os_detect() {
 # 0 — поддерживается; 1 — нет (причина в stdout).
 os_supported() {
     # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; true; }
+    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; return 1; }
     version_ge() {
         local a="$1" b="$2"
         [[ "$a" == "$b" ]] && return 0
@@ -1058,7 +1050,7 @@ os_supported() {
         return 0
     }
     case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "22.04" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "ubuntu") version_ge "$OS_VER" "24" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
         "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
         "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
         "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
@@ -1500,8 +1492,10 @@ COUNTRY_SOURCES=(
 
 # Страна по геосервисам (кэш) и выбранная вручную. Флаг — по ручной, если она есть:
 # геобазы бывают дружно неправы (сервер в Вене, а адрес «нидерландский»).
-country_auto() { awk 'NR == 1 && $1 ~ /^[A-Z][A-Z]$/ {print $1}' "$COUNTRY_CACHE" 2>/dev/null || true; }
-country_manual() { awk 'NR == 1 && $1 ~ /^[A-Z][A-Z]$/ {print $1}' "$COUNTRY_MANUAL" 2>/dev/null || true; }
+# Первое слово первой строки, если это код страны (без awk: сводка — на каждом вызове)
+_cc_file() { local c=""; read -r c _ 2>/dev/null < "$1" || true; [[ "$c" =~ ^[A-Z][A-Z]$ ]] && echo "$c"; return 0; }
+country_auto() { _cc_file "$COUNTRY_CACHE"; }
+country_manual() { _cc_file "$COUNTRY_MANUAL"; }
 country_is_manual() { [[ -n "$(country_manual)" ]]; }
 server_country() {
   local c
@@ -1511,8 +1505,8 @@ server_country() {
 }
 # Голоса последней проверки: «NL=4,DE=1» (или пусто)
 country_votes() {
-  local v
-  v=$(awk 'NR == 1 {print $4}' "$COUNTRY_CACHE" 2>/dev/null)
+  local v=""
+  read -r _ _ _ v _ 2>/dev/null < "$COUNTRY_CACHE" || true
   [[ "$v" =~ ^[A-Z]{2}=[0-9]+(,[A-Z]{2}=[0-9]+)*$ ]] && echo "$v"
   return 0
 }
@@ -1706,7 +1700,26 @@ server_exists() { [[ -f "$SERVER_CONF" ]]; }
 iface_up() { ip link show "$AWG_IF" &>/dev/null; }
 
 # ── Метки шапки ───────────────────────────────────────────
+# В читающем вызове API метки шапки awg0.conf читаются один раз
+# (_conf_markers_load) — сводки спрашивают их по многу раз и в подпроцессах
+declare -gA _CONF_MK=()
+_CONF_MK_ON=""
+_conf_markers_load() {
+  local line
+  [[ -n "${API_RO:-}" && -f "$SERVER_CONF" && -z "$_CONF_MK_ON" ]] || return 0
+  _CONF_MK=()
+  while IFS= read -r line; do
+    [[ "$line" == \[* ]] && break
+    [[ "$line" =~ ^#\ ([A-Za-z0-9_]+)=(.*)$ ]] || continue
+    [[ -n "${_CONF_MK[${BASH_REMATCH[1]}]+x}" ]] || _CONF_MK[${BASH_REMATCH[1]}]="${BASH_REMATCH[2]}"
+  done < "$SERVER_CONF"
+  _CONF_MK_ON=1
+}
 conf_marker() {
+  if [[ -n "${_CONF_MK_ON:-}" ]]; then
+    [[ -n "${_CONF_MK[$1]+x}" ]] && printf '%s\n' "${_CONF_MK[$1]}"
+    return 0
+  fi
   [[ -f "$SERVER_CONF" ]] || return 0
   awk -v k="$1" '
     /^\[/ { exit }
@@ -1847,7 +1860,8 @@ client_files_sync_suffix() {
 
 # Клиенты сервера: строки «имя<TAB>ключ<TAB>AllowedIPs<TAB>expires<TAB>orig_ips<TAB>mimicry
 # <TAB>limit<TAB>blocked_by».
-clients_tsv() { server_exists || return 0; py peers "$SERVER_CONF"; }
+# Разбор конфига — с диска, пока конфиг тот же (pyc: только в читающем вызове API)
+clients_tsv() { server_exists || return 0; pyc peers "$SERVER_CONF" peers "$SERVER_CONF"; }
 # То же через «|»: табуляция для read — пробельный разделитель, подряд идущие
 # табы схлопываются, и пустые колонки (срок, orig_ips) сдвигают соседние.
 clients_psv() { clients_tsv | tr '\t' '|'; }
@@ -1856,13 +1870,25 @@ clients_psv() { clients_tsv | tr '\t' '|'; }
 # AllowedIPs — адрес-заглушка, настоящий лежит в orig_ips: без этого
 # peers_sync выкидывал его из списков WARP/Xray/exit, и после разблокировки
 # клиент шёл мимо туннеля.
+# В читающем вызове API (API_RO) — из памяти, если список прочитан заранее
+# (_api_ro_prefetch clients): статусы туннелей читали его по нескольку раз, и
+# каждый раз это Python
+_CNI_ON=0 _CNI=""
 clients_name_ip() {
+  if [[ -n "${API_RO:-}" && "$_CNI_ON" == 1 ]]; then [[ -z "$_CNI" ]] || printf '%s\n' "$_CNI"; return 0; fi
+  _clients_name_ip
+}
+_clients_name_ip() {
   local name aip orig _
   while IFS='|' read -r name _ aip _ orig _; do
     [[ -n "$orig" ]] && aip="$orig"
     [[ -n "$name" && -n "$aip" ]] || continue
     echo "${name}|${aip%%/*}"
   done < <(clients_psv)
+}
+_cni_load() {
+  [[ -n "${API_RO:-}" && "$_CNI_ON" != 1 ]] || return 0
+  _CNI=$(_clients_name_ip); _CNI_ON=1
 }
 
 client_exists() { clients_tsv | awk -F'\t' -v n="$1" '$1 == n {f = 1} END {exit !f}'; }
@@ -2007,13 +2033,26 @@ kernel_gap() {
 # others — без работающего ядра (о нём говорит reboot_reason).
 kernel_gap_line() {  # [others]
   local skip=""
+  if [[ -n "${_KF_ON:-}" && -z "${1:-}" ]]; then [[ -n "$_KF_GAP" ]] && echo "$_KF_GAP"; return 0; fi
   [[ "${1:-}" == others ]] && skip=$(uname -r)
   kernel_gap | awk -v r="$skip" 'r == "" || $1 != r' | sed 's/ нет-заголовков$/ (нет заголовков)/' | paste -sd, - | sed 's/,/, /g'
+}
+
+# Ядро и модуль в читающем вызове API — один раз (_kfacts_load): сводка и
+# server info в одном пакете считали одно и то же дважды, а это modinfo по
+# каждому ядру, sort и stat. Между вызовами не помнится — устареть не может
+_KF_ON="" _KF_REBOOT="" _KF_GAP="" _KF_NEW=""
+_kfacts_load() {
+  local r g n
+  [[ -n "${API_RO:-}" && -z "$_KF_ON" ]] || return 0
+  r=$(reboot_reason); g=$(kernel_gap_line); n=$(kernel_ready_new)
+  _KF_REBOOT="$r" _KF_GAP="$g" _KF_NEW="$n" _KF_ON=1
 }
 
 # Почему нужна перезагрузка (сервера или модуля). Пусто — не нужна.
 reboot_reason() {
   local running newest
+  if [[ -n "${_KF_ON:-}" ]]; then [[ -n "$_KF_REBOOT" ]] && echo "$_KF_REBOOT"; return 0; fi
   running=$(uname -r)
   if ! mod_loaded; then
     mod_built_for "$running" && echo "модуль собран, но не загружен (поможет modprobe)" \
@@ -2531,6 +2570,7 @@ kfix_failed() {
 # уже собран: остаётся перезагрузиться
 kernel_ready_new() {
   local running newest
+  if [[ -n "${_KF_ON:-}" ]]; then [[ -n "$_KF_NEW" ]] && echo "$_KF_NEW"; return 0; fi
   running=$(uname -r); newest=$(installed_kernels | tail -1)
   [[ -n "$newest" && "$newest" != "$running" ]] || return 0
   [[ "$(printf '%s\n%s\n' "$running" "$newest" | sort -V | tail -1)" == "$newest" ]] || return 0
@@ -3180,6 +3220,7 @@ mimicry_generate() {
   if (( OBF_LEVEL == 2 )); then gen_chain "$MIMICRY" "$CPS_DOMAIN" --only-i1
   else gen_chain "$MIMICRY" "$CPS_DOMAIN"; fi || { warn "Генератор не выдал пакетов — без мимикрии"; MIMICRY=none; OBF_LEVEL=1; return 0; }
   ok "Пакетов: ${#I_LINES[@]}, символов: $(i_chain_len)"
+  (( OBF_LEVEL == 3 && ${#I_LINES[@]} == 1 )) && warn "Пакет $MIMICRY крупный — под предел длины I1-I5 влез только I1"
   (( $(i_chain_len) > 2500 )) && warn "Цепочка длинная — в QR не влезет, выдавать файлом"
   return 0
 }
@@ -4385,6 +4426,8 @@ client_add() {
     expire_install
     py expire-set "$SERVER_CONF" "$name" "$expire"
   fi
+  # Exit-ноды «для выбранных» с выходом новых «общий выход» — клиент сразу там
+  exits_new_client "${addr%%/*}"
   log_info "клиент добавлен: $name $addr"
 }
 
@@ -5345,6 +5388,15 @@ do_client_entry() {
 # «# orig_ips=» — разблокировка возвращает его на место. Метку «# expires=»
 # ставит и Telegram-бот, поэтому таймер нужен независимо от того, кто
 # назначил срок.
+
+# Новый сервер — новые клиенты: журнал сроков и лимитов прежних уходит в
+# .prev (один, прошлый), а пометки «предупреждён за час» — в корзину. Иначе
+# «Сроки клиентов» и события обзора показывали бы давно удалённых.
+expire_log_archive() {
+  [[ -s "$EXPIRE_LOG" ]] && mv -f "$EXPIRE_LOG" "$EXPIRE_LOG.prev" 2>/dev/null
+  rm -f "$EXPIRE_STATE_DIR"/warn1h_* 2>/dev/null
+  return 0
+}
 
 # Уведомление владельцам и админам бота — напрямую в Telegram, через прокси
 # бота: таймер работает и тогда, когда сам бот остановлен.
@@ -7874,209 +7926,2447 @@ do_dns_menu() {
   done
 }
 
-# ═════ cert ═════
-# HTTPS-сертификат сервера — Let's Encrypt через acme.sh: на IP (профиль
-# shortlived, ~6 дней, продление каждые 3 дня) или на домен (90 дней).
+# ═════ cascade ═════
+# Каскад портов: этот сервер принимает клиентов на порт и прозрачно
+# пробрасывает трафик на другой сервер (AmneziaWG, VLESS, любой L4).
+# Клиент видит IP этого сервера.
 #
-# Нужен Mini App бота: Telegram открывает её только по HTTPS с настоящим
-# сертификатом. Владение адресом проверяется по http-01: на время выпуска и
-# продления acme.sh сам слушает 80-й порт (standalone), поэтому порт должен
-# быть свободен и открыт снаружи. Для IP другого способа нет — DNS-проверка
-# у Let's Encrypt только для доменов.
-#
-# Файлы для потребителей — $CERT_FULL и $CERT_KEY: acme.sh кладёт туда
-# сертификат при выпуске и после каждого продления (таймер $CERT_TIMER).
-#
-# Порт 80 занят (Caddy, nginx…) — два выхода. Готовый сертификат сервера:
-# его уже выпустила та программа, $CERT_FULL и $CERT_KEY становятся ссылками
-# на её файлы, а продлевает она сама (kind=external). Или выпуск с паузой:
-# acme.sh останавливает занявшую порт службу на секунды выпуска и каждого
-# продления (хуки он запоминает сам).
+# Правила: /etc/awg-cascade/rules.conf, строка «proto|вход|цель|выход|комментарий».
+# Все правила iptables помечены «awg-cascade:<proto>-<вход>» — сброс трогает
+# только их. DNAT ловит только пакеты на адреса самого сервера: без этого
+# правило «udp 443» перехватывало бы QUIC всех клиентов AWG к любым сайтам.
 
-cert_installed() { [[ -s "$CERT_FULL" && -s "$CERT_KEY" ]]; }
-cert_get() { sed -n "s/^$1=//p" "$CERT_STATE" 2>/dev/null | head -1; }
+cascade_tag() { echo "${CASCADE_TAG}:$1-$2"; }
 
-# Срок действия (unixtime) или пусто.
-cert_expires() {
-  local end
-  end=$(openssl x509 -enddate -noout -in "$CERT_FULL" 2>/dev/null) || return 0
-  date -d "${end#notAfter=}" +%s 2>/dev/null || true
+cascade_rules() {  # строки правил без комментариев и мусора
+  [[ -f "$CASCADE_RULES" ]] || return 0
+  grep -E '^(udp|tcp)\|[0-9]+\|[0-9.]+\|[0-9]+\|' "$CASCADE_RULES" || true
 }
 
-# Кто слушает TCP 80 — пусто, если никто.
-cert_port80_holder() {
-  ss -ltnpH 'sport = :80' 2>/dev/null | grep -oE 'users:\(\("[^"]+' | head -1 | sed 's/.*"//' || true
+cascade_count() { cascade_rules | grep -c . || true; }
+
+cascade_state_line() {
+  local n
+  n=$(cascade_count)
+  if (( n )); then echo -e "${G}● правил: $n${N}"; else echo -e "${D}○ правил нет${N}"; fi
 }
 
-# Служба systemd, которая держит TCP 80, — её можно останавливать на время выпуска.
-cert_port80_unit() {
-  local pid unit
-  pid=$(ss -ltnpH 'sport = :80' 2>/dev/null | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)
-  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
-  unit=$(grep -oE '[A-Za-z0-9@._-]+\.service' "/proc/$pid/cgroup" 2>/dev/null | tail -1)
-  [[ "$unit" =~ ^[A-Za-z0-9@._-]+\.service$ ]] && echo "$unit"
-  return 0
+# ── Правила iptables (и для служебного скрипта) ───────────
+cascade_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$CASCADE_LOG" 2>/dev/null || true; }
+
+cascade_unapply() {  # proto вход
+  local t tag
+  tag=$(cascade_tag "$1" "$2")
+  for t in nat filter; do ipt_del_grep "$t" "--comment \"?${tag}\"?( |$)"; done
 }
 
-# Готовые сертификаты сервера: «имя<TAB>источник<TAB>сертификат<TAB>ключ<TAB>до».
-cert_find() {
-  py cert-find "$(public_ip_cached)" "${CERT_FIND_ROOT:-/}" "$ACME_HOME" "$CERT_DIR"
+cascade_apply() {  # proto вход цель выход
+  local p="$1" in="$2" dst="$3" out="$4" tag
+  tag=$(cascade_tag "$p" "$in")
+  cascade_unapply "$p" "$in"
+  iptables -t nat -A PREROUTING -p "$p" --dport "$in" -m addrtype --dst-type LOCAL \
+    -j DNAT --to-destination "$dst:$out" -m comment --comment "$tag" || return 1
+  iptables -t nat -A POSTROUTING -p "$p" -d "$dst" --dport "$out" -j MASQUERADE -m comment --comment "$tag" || return 1
+  # Туда и обратно: политика FORWARD бывает DROP (Docker, UFW) — правила
+  # не должны зависеть от неё.
+  iptables -I FORWARD 1 -p "$p" -d "$dst" --dport "$out" -j ACCEPT -m comment --comment "$tag" || return 1
+  iptables -I FORWARD 1 -p "$p" -s "$dst" --sport "$out" -j ACCEPT -m comment --comment "$tag" || return 1
 }
 
-# cert_use СЕРТИФИКАТ — взять готовый: только из найденных, не любой путь.
-cert_use() {
-  local want="$1" name src crt key exp old
-  while IFS=$'\t' read -r name src crt key exp; do
-    [[ "$crt" == "$want" ]] && break
-    crt=""
-  done < <(cert_find)
-  [[ -n "$crt" ]] || { err "Такого готового сертификата на сервере нет"; return 1; }
-  old=$(cert_get name)
-  if [[ "$(cert_get kind)" =~ ^(ip|domain)$ && -n "$old" && -x "$ACME_DIR/acme.sh" ]]; then
-    acme --remove -d "$old" --ecc &>/dev/null
-  fi
-  remove_unit "$CERT_TIMER" "$CERT_SERVICE"
-  ufw_delete_matching "$CERT_TAG"
-  mkdir -p "$CERT_DIR" && chmod 700 "$CERT_DIR"
-  ln -sfn "$crt" "$CERT_FULL" && ln -sfn "$key" "$CERT_KEY" || { err "Не удалось сослаться на $crt"; return 1; }
-  printf 'kind=external\nname=%s\nsource=%s\n' "$name" "$src" | write_file "$CERT_STATE" 600
-  log_info "сертификат: готовый $src $name"
-  ok "Сертификат $src на $name до $(date -d "@$exp" '+%d.%m.%Y'), продлевает $src"
+# Точка входа awg-cascade.service.
+cascade_apply_all() {
+  local p in dst out rest ok=0 bad=0
+  [[ -f "$CASCADE_RULES" ]] || exit 0
+  sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
+  while IFS='|' read -r p in dst out rest; do
+    [[ "$p" == udp || "$p" == tcp ]] && [[ -n "$in" && -n "$dst" && -n "$out" ]] || continue
+    if cascade_apply "$p" "$in" "$dst" "$out"; then ok=$((ok + 1))
+    else bad=$((bad + 1)); cascade_log "ERROR: $p $in -> $dst:$out не применилось"; fi
+  done < "$CASCADE_RULES"
+  cascade_log "применено: $ok, ошибок: $bad"
 }
 
-acme() { "$ACME_DIR/acme.sh" --home "$ACME_HOME" --config-home "$ACME_HOME" "$@"; }
-
-# acme.sh — последний тег с GitHub (или зеркал), без установки в систему:
-# скрипт запускается из своего каталога, всё состояние — в $ACME_HOME.
-acme_install() {
-  [[ -x "$ACME_DIR/acme.sh" ]] && return 0
-  local tag ref tmp
-  mktmp tmp -d || return 1
-  tag=$(gh_latest_tag acmesh-official/acme.sh || true)
-  ref=${tag:+tags/$tag}
-  gh_fetch "https://github.com/acmesh-official/acme.sh/archive/refs/${ref:-heads/master}.tar.gz" "$tmp/a.tgz" 100000 any \
-    || { err "acme.sh не скачался ни напрямую, ни через зеркала"; return 1; }
-  [[ "$(head -c2 "$tmp/a.tgz" | od -An -tx1 | tr -d ' \n')" == 1f8b ]] \
-    || { err "Вместо архива acme.sh пришло что-то другое"; return 1; }
-  mkdir -p "$ACME_DIR" "$ACME_HOME" && chmod 700 "$ACME_HOME"
-  tar -xzf "$tmp/a.tgz" -C "$ACME_DIR" --strip-components=1 || { err "Архив acme.sh не распаковался"; return 1; }
-  chmod 755 "$ACME_DIR/acme.sh"
-  # standalone-режиму нужен socat или python3; socat надёжнее
-  command -v socat &>/dev/null || apt_install socat || true
-  ok "acme.sh ${tag:-master}"
+cascade_flush_rules() {
+  local t
+  for t in nat filter; do ipt_del_grep "$t" "--comment \"?${CASCADE_TAG}:"; done
 }
 
-cert_timer_install() {
-  write_unit "$CERT_SERVICE" <<UNIT
+_cascade_persist() {
+  emit_script "$CASCADE_SCRIPT" 'cascade_apply_all' CASCADE_TAG CASCADE_RULES CASCADE_LOG \
+    ipt_del_grep cascade_tag cascade_log cascade_unapply cascade_apply cascade_apply_all || return 1
+  write_unit awg-cascade.service <<EOF
 [Unit]
-Description=AWG Toolza — продление HTTPS-сертификата (acme.sh)
+Description=AWG Toolza — каскад портов
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=$ACME_DIR/acme.sh --cron --home $ACME_HOME --config-home $ACME_HOME
-UNIT
-  write_unit "$CERT_TIMER" <<'UNIT'
+RemainAfterExit=yes
+ExecStart=$CASCADE_SCRIPT
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl enable awg-cascade.service &>/dev/null
+}
+
+# UFW-правила прежних версий: порт, route allow и политика FORWARD.
+_cascade_ufw_legacy_cleanup() {
+  command -v ufw &>/dev/null || return 0
+  ufw_delete_matching "${CASCADE_TAG}:"
+}
+
+# ── Меню ──────────────────────────────────────────────────
+_cascade_port_conflict() {  # proto порт → причина в stdout
+  local p="$1" port="$2"
+  grep -qE "^${p}\|${port}\|" "$CASCADE_RULES" 2>/dev/null && { echo "уже есть правило ${p^^} $port"; return 0; }
+  if [[ "$p" == udp ]]; then
+    [[ "$(conf_iface_get ListenPort 2>/dev/null)" == "$port" ]] && { echo "это порт AmneziaWG"; return 0; }
+    wgobf_owns_port "$port" && { echo "порт занят WG + обфускатором"; return 0; }
+  fi
+  ss -Hln"${p:0:1}" "sport = :$port" 2>/dev/null | grep -q . && { echo "порт слушает локальный сервис — DNAT отнимет его"; return 0; }
+  return 1
+}
+
+cascade_add() {
+  local mode="$1" p protos in out dst comment
+  echo -e "  ${D}Клиент подключается к этому серверу, трафик уходит на конечный.${N}"
+  echo -e "  ${C}1)${N} UDP"
+  echo -e "  ${C}2)${N} TCP"
+  echo -e "  ${C}3)${N} UDP + TCP"
+  read_choice p "${C}  Протокол [1-3] (Enter = 1): ${N}" 1 3 1
+  case "$p" in 1) protos=udp ;; 2) protos=tcp ;; 3) protos=both ;; esac
+  while true; do
+    read_line dst "${C}  IP конечного сервера: ${N}"
+    dst="${dst// /}"; [[ -z "$dst" ]] && return 0
+    valid_ip "$dst" && ! ip_is_private "$dst" && break
+    err "Нужен публичный IPv4, например 5.6.7.8"
+  done
+  while true; do
+    read_line in "${C}  Порт на этом сервере: ${N}"
+    valid_port "${in// /}" && { in="${in// /}"; break; }
+    err "Порт 1-65535"
+  done
+  out="$in"
+  if [[ "$mode" == custom ]]; then
+    while true; do
+      read_line out "${C}  Порт конечного сервера: ${N}"
+      valid_port "${out// /}" && { out="${out// /}"; break; }
+      err "Порт 1-65535"
+    done
+  fi
+  read_line comment "${C}  Комментарий (Enter — без него): ${N}"
+  cascade_rule_add "$protos" "$in" "$dst" "$out" "$comment"
+}
+
+# cascade_rule_add udp|tcp|both ВХОД ЦЕЛЬ ВЫХОД [комментарий]
+# Порты и адрес цели правила; причина отказа — в stdout. Общая для
+# добавления и для правил из бэкапа: те раньше проверялись только по формату
+# и могли увести порт сервера во внутреннюю сеть.
+_cascade_rule_invalid() {  # вход цель выход
+  valid_port "$1" && valid_port "$3" || { echo "Порт 1-65535"; return 0; }
+  valid_ip "$2" && ! ip_is_private "$2" || { echo "Нужен публичный IPv4, например 5.6.7.8"; return 0; }
+  return 1
+}
+
+cascade_rule_add() {
+  local protos=() proto in="$2" dst="$3" out="$4" comment="${5//[|$'\n\r']/ }" why added=0
+  case "$1" in udp|tcp) protos=("$1") ;; both) protos=(udp tcp) ;; *) err "Протокол: udp | tcp | both"; return 1 ;; esac
+  if why=$(_cascade_rule_invalid "$in" "$dst" "$out"); then err "$why"; return 1; fi
+  ip_forward_enable
+  mkdir -p "$CASCADE_DIR"
+  for proto in "${protos[@]}"; do
+    if why=$(_cascade_port_conflict "$proto" "$in"); then err "${proto^^} $in: $why"; continue; fi
+    if cascade_apply "$proto" "$in" "$dst" "$out"; then
+      echo "$proto|$in|$dst|$out|$comment" >> "$CASCADE_RULES"
+      cascade_log "добавлено: $proto $in -> $dst:$out"
+      ok "${proto^^} $in → $dst:$out"
+      added=$((added + 1))
+    else
+      cascade_unapply "$proto" "$in"
+      err "iptables не принял правило ${proto^^} $in"
+    fi
+  done
+  (( added )) || return 1
+  _cascade_persist
+  info "На клиенте Endpoint: ${W}$(public_ip_cached):$in${N}"
+  info "Если на целевом сервере Тулза — добавь там этот адрес в «Сервер → Точки входа»: конфиги и QR клиентов будут с ним"
+}
+
+cascade_list() {
+  local rows=() i p in dst out cm mark
+  mapfile -t rows < <(cascade_rules)
+  (( ${#rows[@]} )) || { info "Правил нет"; return 1; }
+  printf "  ${D}%-3s %-4s %-6s %-16s %-6s %s${N}\n" "#" "" "ВХОД" "ЦЕЛЬ" "ВЫХОД" "КОММЕНТАРИЙ"
+  for i in "${!rows[@]}"; do
+    IFS='|' read -r p in dst out cm <<< "${rows[$i]}"
+    if grep -qE -- "$(cascade_tag "$p" "$in")\"?( |$)" <<< "$(iptables-save -t nat 2>/dev/null)"; then mark="${G}●${N}"; else mark="${R}○${N}"; fi
+    printf "  %-3s %b %-4s %-6s %-16s %-6s %s\n" "$((i + 1)))" "$mark" "${p^^}" "$in" "$dst" "$out" "${cm:-—}"
+  done
+  echo -e "  ${D}● применено, ○ записано, но в iptables нет (Переприменить правила)${N}"
+}
+
+cascade_delete() {
+  local rows=() c p in
+  cascade_list || return 0
+  mapfile -t rows < <(cascade_rules)
+  read_choice c "${C}  Номер для удаления (0 — отмена): ${N}" 0 "${#rows[@]}" 0
+  (( c == 0 )) && return 0
+  IFS='|' read -r p in _ <<< "${rows[$((c - 1))]}"
+  cascade_rule_del "$p" "$in"
+}
+
+cascade_rule_del() {  # proto вход
+  local p="$1" in="$2" dst out
+  # Аргументы приходят и из API: без проверки «.» и «[0-9]+» стали бы регуляркой
+  # и вычистили бы все правила из файла, оставив их в iptables.
+  [[ "$p" =~ ^(udp|tcp)$ ]] && valid_port "$in" || { err "Правило: udp|tcp ПОРТ"; return 1; }
+  IFS='|' read -r _ _ dst out _ < <(grep -E "^${p}\|${in}\|" "$CASCADE_RULES" 2>/dev/null)
+  [[ -n "$dst" ]] || { err "Правила ${p^^} $in нет"; return 1; }
+  cascade_unapply "$p" "$in"
+  grep -vE "^${p}\|${in}\|" "$CASCADE_RULES" > "$CASCADE_RULES.tmp" || true
+  mv -f "$CASCADE_RULES.tmp" "$CASCADE_RULES"
+  cascade_log "удалено: $p $in -> $dst:$out"
+  ok "Удалено: ${p^^} $in → $dst:$out"
+}
+
+cascade_reapply() {
+  cascade_flush_rules
+  (( $(cascade_count) )) || { info "Правил нет"; return 0; }
+  _cascade_persist
+  systemctl restart awg-cascade.service && ok "Правила переприменены" \
+    || err "Не применилось: journalctl -u awg-cascade; лог $CASCADE_LOG"
+}
+
+cascade_flush() {
+  (( $(cascade_count) )) || { info "Каскад пуст"; return 0; }
+  read_confirm "${R}  Удалить все правила каскада? (введи yes): ${N}" || return 0
+  cascade_clear
+}
+
+cascade_clear() {
+  cascade_flush_rules
+  _cascade_ufw_legacy_cleanup
+  : > "$CASCADE_RULES"
+  cascade_log "все правила удалены"
+  ok "Все правила каскада удалены"
+}
+
+# $1 = quiet — без вопроса (из полного удаления).
+cascade_uninstall() {
+  if [[ "${1:-}" != quiet ]]; then
+    read_confirm "${R}  Удалить каскад полностью (правила, служба)? (введи yes): ${N}" || return 0
+  fi
+  remove_unit awg-cascade.service
+  rm -f "$CASCADE_SCRIPT"
+  cascade_flush_rules
+  _cascade_ufw_legacy_cleanup
+  # Прежние версии меняли политику FORWARD в UFW. Если AWG-сервера нет,
+  # вернуть её было бы некому — возвращаем здесь.
+  if [[ -f "$CASCADE_UFW_BACKUP" ]] && ! server_exists; then
+    cp -a "$CASCADE_UFW_BACKUP" "$UFW_DEFAULTS"
+    ufw_active && ufw reload &>/dev/null
+  fi
+  rm -rf "$CASCADE_DIR"
+  [[ "${1:-}" == quiet ]] || ok "Каскад удалён"
+}
+
+cascade_diagnose() {
+  local p in dst out seen=" "
+  hdr "Диагностика каскада"
+  echo "  Аплинк      : $(uplink_iface || echo '?')"
+  echo "  IP сервера  : $(public_ip_cached)"
+  echo "  ip_forward  : $(sysctl -n net.ipv4.ip_forward 2>/dev/null)"
+  echo "  Служба      : $(systemctl is-enabled awg-cascade.service 2>/dev/null || echo нет)"
+  echo "  Правил      : $(cascade_count)"
+  echo ""
+  echo "── iptables ──"
+  { iptables-save -t nat; iptables-save -t filter; } 2>/dev/null | grep -F "${CASCADE_TAG}:" | sed 's/^/  /' || echo "  (нет)"
+  echo ""
+  echo "── Доступность целей (TCP-порт или ping) ──"
+  while IFS='|' read -r p in dst out _; do
+    [[ "$seen" == *" $dst:$out "* ]] && continue
+    seen+="$dst:$out "
+    if [[ "$p" == tcp ]] && timeout 4 bash -c "exec 3<>/dev/tcp/$dst/$out" 2>/dev/null; then
+      echo -e "  ${G}●${N} $dst:$out — TCP отвечает"
+    elif ping -c1 -W2 "$dst" &>/dev/null; then
+      echo -e "  ${G}●${N} $dst — ping есть ${D}(UDP-порт так не проверить)${N}"
+    else
+      echo -e "  ${Y}▲${N} $dst — не отвечает ${D}(ICMP может быть закрыт)${N}"
+    fi
+  done < <(cascade_rules)
+  echo ""
+  echo "── Журнал ($CASCADE_LOG) ──"
+  tail -n 15 "$CASCADE_LOG" 2>/dev/null | sed 's/^/  /' || echo "  (пусто)"
+}
+
+cascade_export() {
+  local f
+  f="/root/cascade-debug-$(date +%Y%m%d-%H%M%S).txt"
+  { cascade_diagnose; echo; echo "── ip route ──"; ip route; echo; iptables --version; } 2>&1 \
+    | sed 's/\x1b\[[0-9;]*m//g' | write_file "$f" 600
+  ok "Отчёт: $f"
+}
+
+do_cascade_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "Каскад портов"
+    echo -e "  Правил: ${W}$(cascade_count)${N}   Служба: $(unit_enabled awg-cascade.service && echo -e "${G}● автозапуск${N}" || echo -e "${D}○ нет${N}")"
+    echo ""
+    echo -e "  ${C}1)${N} Добавить (один порт)"
+    echo -e "  ${C}2)${N} Добавить (разные порты)"
+    echo -e "  ${C}3)${N} Список"
+    echo -e "  ${C}4)${N} Удалить правило"
+    echo -e "  ${C}5)${N} Переприменить правила"
+    echo -e "  ${C}6)${N} Диагностика"
+    echo -e "  ${C}7)${N} Отчёт в файл"
+    echo -e "  ${Y}8)${N} Удалить все правила"
+    echo -e "  ${R}d)${N} Удалить каскад полностью"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d"
+    case "$c" in
+      1) cascade_add same || true ;;
+      2) cascade_add custom || true ;;
+      3) cascade_list || true ;;
+      4) cascade_delete || true ;;
+      5) cascade_reapply || true ;;
+      6) cascade_diagnose ;;
+      7) cascade_export ;;
+      8) cascade_flush || true ;;
+      d) cascade_uninstall || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# ═════ xray ═════
+# Xray: клиенты AWG выходят через VLESS/VMess/Hysteria2-сервер.
+#
+# Интерфейс xray0 поднимает сам Xray (inbound tun), а если сборка его не
+# умеет — tun2socks поверх SOCKS-входа Xray на 127.0.0.1:10808. Дальше
+# маршрутизация одна: клиенты из peers.list → таблица 201 → xray0.
+#
+# Клиенту можно назначить свой выход: строка «IP|выход» в peers.list, в
+# конфиге Xray — правило по адресу клиента (source) перед общим. Адрес
+# клиента виден только inbound tun самого Xray — поэтому перед xray0 в этом
+# режиме нет NAT; через tun2socks все соединения приходят с 127.0.0.1.
+#
+# Три постоянных юнита, чтобы туннель переживал перезагрузку:
+#   awg-xray.service          — сам Xray;
+#   awg-xray-tun.service      — tun2socks (только если нет inbound tun);
+#   awg-xray-routing.service  — маршруты клиентов; перед ними проверяет, что
+#                               трафик через Xray действительно идёт.
+
+xray_installed() { [[ -x "$XRAY_BIN" && -f "$XRAY_CONF" ]]; }
+# Сбой включённого Xray: down — Xray не запущен (xray0 нет); notraffic — запущен,
+# но служба маршрутов не дождалась трафика через выход (ссылка устарела, сервер
+# выхода лежит) — клиенты Xray не в туннеле. Пока маршруты ждут (при загрузке до
+# минуты) — не сбой. Пусто и 1 — сбоя нет или Xray выключен.
+xray_fail() {
+  [[ -f "$XRAY_STATE" ]] || return 1
+  if ! ip link show "$XRAY_IF" &>/dev/null && ! unit_active "$XRAY_UNIT"; then echo down; return 0; fi
+  systemctl is-failed --quiet "$XRAY_ROUTING_UNIT" 2>/dev/null && { echo notraffic; return 0; }
+  return 1
+}
+xray_state_get() { sed -n "s/^$1=//p" "$XRAY_STATE" 2>/dev/null | head -1; }
+xray_tags() {
+  [[ -f "$XRAY_CONF" ]] || return 1
+  if [[ -n "${API_RO:-}" ]]; then
+    _xray_facts; (( ${#_XF_TAGS[@]} )) && printf '%s\n' "${_XF_TAGS[@]}"; return 0
+  fi
+  py xray-tags "$XRAY_CONF" 2>/dev/null
+}
+# Сводка конфига Xray одним запуском Python (py xray-facts): балансировщик,
+# выход по умолчанию, observatory, теги и карточки выходов. Статус звал на это
+# по Python на пункт — в API и в текстовом журнале вместе больше десятка, а на
+# слабом VPS каждый ~0,1 с. В читающем вызове API (API_RO, конфиг не меняется)
+# — один раз на вызов: зови в этой оболочке до подпроцессов $(…) и конвейеров.
+# Там же — с диска (pyc), пока конфиг и список подписки те же
+_XF_ON=0 _XF_BAL=off _XF_MAIN="" _XF_OBS='{}' _XF_LINE=""
+_XF_TAGS=() _XF_OUTS=()
+_xray_facts() {
+  [[ -n "${API_RO:-}" && "$_XF_ON" == 1 ]] && return 0
+  local k v
+  _XF_ON=1 _XF_BAL=off _XF_MAIN="" _XF_OBS='{}' _XF_LINE="" _XF_TAGS=() _XF_OUTS=()
+  [[ -f "$XRAY_CONF" ]] || return 0
+  while IFS= read -r v; do
+    k=${v%%$'\t'*}; v=${v#*$'\t'}
+    case "$k" in
+      bal) _XF_BAL=$v ;; main) _XF_MAIN=$v ;; obs) _XF_OBS=$v ;; line) _XF_LINE=$v ;;
+      tag) _XF_TAGS+=("$v") ;; out) _XF_OUTS+=("$v") ;;
+    esac
+  done < <(pyc xray-facts "$XRAY_CONF $XRAY_SUB_LIST" xray-facts "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null)
+  return 0
+}
+# Версия Xray (26.3.27). Запомнена в $STATE_DIR/xray_ver до смены бинаря:
+# сам Xray запускается долго, а статус спрашивает её на каждом открытии
+xray_version() {
+  local key k v cache="$STATE_DIR/xray_ver"
+  key=$(stat -c '%Y:%s:%i' "$XRAY_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
+xray_ru_on()     { [[ -f "$XRAY_CONF" ]] && grep -q '"ruleTag": "ru-direct"' "$XRAY_CONF"; }
+
+_xray_asset() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo Xray-linux-64 ;; aarch64|arm64) echo Xray-linux-arm64-v8a ;;
+    armv7l|armv7) echo Xray-linux-arm32-v7a ;; *) echo "" ;;
+  esac
+}
+
+# Текст ошибки Xray по конфигу. 0 — принят.
+# Проверяется копия: формат Xray берёт из расширения (без «.json» отказ
+# «Failed to get format»), а inbound tun при проверке создаёт устройство —
+# у копии оно своё, иначе при работающем Xray «device or resource busy».
+xray_test() {
+  local out copy rc=0
+  # Не mktmp: xray_test зовут и внутри $(...), где ловушка EXIT не убирает файлы
+  copy=$(mktemp --suffix=.json /tmp/awg2.XXXXXX) || return 1
+  if py xray-test-copy "${1:-$XRAY_CONF}" "$copy" 2>/dev/null; then
+    out=$("$XRAY_BIN" run -test -c "$copy" 2>&1) || rc=1
+  else
+    out="конфиг Xray — не JSON"; rc=1
+  fi
+  rm -f "$copy"
+  (( rc )) || return 0
+  printf '%s\n' "$out" | grep -iE 'failed|error|invalid|unknown|not found|JSON' | head -5
+  return 1
+}
+
+# Умеет ли бинарь inbound tun. Апстримный XTLS/Xray-core долго его не имел,
+# поэтому спрашиваем сам бинарь, а не гадаем по версии.
+# Ответ запоминается и в $STATE_DIR/xray_tun до смены бинаря: проба
+# запускает сам Xray, а спрашивают её на каждом экране клиента в боте.
+_XRAY_TUN=""
+xray_tun_supported() {
+  local probe key cache="$STATE_DIR/xray_tun"
+  if [[ -z "$_XRAY_TUN" ]]; then
+    key=$(stat -c '%Y:%s' "$XRAY_BIN" 2>/dev/null || true)
+    if [[ -n "$key" && "$(cut -d' ' -f1 "$cache" 2>/dev/null)" == "$key" ]]; then
+      _XRAY_TUN=$(cut -d' ' -f2 "$cache")
+    else
+      _XRAY_TUN=0
+      mktmp probe .json || return 1
+      py xray-tun-probe "$probe" && xray_test "$probe" >/dev/null && _XRAY_TUN=1
+      [[ -n "$key" ]] && mkdir -p "$STATE_DIR" && echo "$key $_XRAY_TUN" > "$cache" 2>/dev/null
+    fi
+  fi
+  [[ "$_XRAY_TUN" == 1 ]]
+}
+
+# Кто слушает SOCKS-порт Xray: «имя (pid N)» построчно.
+xray_port_owners() {
+  ss -lntpH "sport = :${XRAY_SOCKS##*:}" 2>/dev/null \
+    | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 (pid \2)/p' | sort -u || true
+}
+
+# ── Установка ─────────────────────────────────────────────
+xray_install() {  # [update] — без вопроса обновить уже установленный
+  local asset base tmp want rc why prev=""
+  if xray_installed; then
+    info "Установлен: $("$XRAY_BIN" version 2>/dev/null | head -1)"
+    [[ "${1:-}" == update ]] || ask_yes "  Обновить до последней версии? [y/N]: " n || return 0
+  fi
+  asset=$(_xray_asset)
+  [[ -n "$asset" ]] || { err "Архитектура $(uname -m) не поддерживается Xray"; return 1; }
+  need_cmds unzip:unzip || return 1
+  mktmp tmp -d || return 1
+  base="https://github.com/XTLS/Xray-core/releases/latest/download"
+  info "Скачиваю Xray ($asset)..."
+  gh_fetch "$base/$asset.zip" "$tmp/x.zip" 1000000 zip || { err "Xray не скачался ни напрямую, ни через зеркала"; return 1; }
+  # .dgst рядом с архивом: строка «SHA2-256= <хеш>»
+  if gh_fetch "$base/$asset.zip.dgst" "$tmp/dgst" 16 any; then
+    want=$(grep -iE 'sha2?-?256' "$tmp/dgst" | grep -oE '[0-9a-fA-F]{64}' | head -1)
+    rc=0; sha256_check "$tmp/x.zip" "$want" || rc=$?
+    (( rc == 1 )) && { err "Контрольная сумма Xray не совпала"; return 1; }
+    (( rc == 0 )) && ok "Контрольная сумма совпала"
+  else
+    warn "Файла с контрольной суммой нет — ставлю без проверки"
+  fi
+  unzip -qo "$tmp/x.zip" xray -d "$tmp" || { err "Архив не распаковался"; return 1; }
+  unzip -qo "$tmp/x.zip" geoip.dat geosite.dat -d "$XRAY_ASSET_DIR" 2>/dev/null || true
+  "$tmp/xray" version &>/dev/null || { err "Скачанный xray не запускается"; return 1; }
+  [[ -x "$XRAY_BIN" ]] && cp -p "$XRAY_BIN" "$tmp/xray.prev" && prev="$tmp/xray.prev"
+  install -m 755 "$tmp/xray" "$XRAY_BIN"
+  ok "Xray: $("$XRAY_BIN" version 2>/dev/null | head -1)"
+  _XRAY_TUN=""
+  mkdir -p "$XRAY_DIR" && chmod 700 "$XRAY_DIR"
+  [[ -f "$XRAY_CONF" ]] || py xray-default "$XRAY_CONF"
+  # Новые версии Xray строже к конфигу — то, что писали прежние версии Тулзы,
+  # приводится к ним заранее
+  py xray-compat "$XRAY_CONF"
+  if xray_is_up; then
+    # Конфиг, который новый Xray не примет, уронил бы работающий туннель:
+    # проверяем до перезапуска и в этом случае возвращаем прежний бинарь
+    if [[ -n "$prev" ]] && ! why=$(xray_test); then
+      err "Новый Xray не принимает конфиг:"
+      sed 's/^/      /' <<< "$why"
+      install -m 755 "$prev" "$XRAY_BIN"
+      _XRAY_TUN=""
+      warn "Вернул прежний Xray: $("$XRAY_BIN" version 2>/dev/null | head -1) — туннель работает на нём"
+      return 1
+    fi
+    info "Перезапускаю туннель на новой версии"
+    xray_restart
+  fi
+}
+
+# ── Выходы (outbounds) ────────────────────────────────────
+xray_add_outbound() {
+  local link
+  xray_installed || { err "Сначала установи Xray"; return 1; }
+  read_line link "${C}  Ссылка (vless:// vmess:// trojan:// ss:// hysteria2://): ${N}"
+  link="${link//[[:space:]]/}"
+  [[ -n "$link" ]] || return 0
+  xray_add_link "$link"
+}
+
+xray_add_link() {  # ссылка
+  local link="$1" ob msgs tag probe why rc=0
+  xray_installed || { err "Сначала установи Xray"; return 1; }
+  mktmp msgs || return 1
+  ob=$(py xray-link "$link" 2>"$msgs") || { err "Ссылка не разобрана: $(tail -1 "$msgs")"; return 1; }
+  grep -q '^NOTE:' "$msgs" && sed -n 's/^NOTE:/  /p' "$msgs"
+  grep -q '^UNSUPPORTED:' "$msgs" && { err "Транспорт $(sed -n 's/^UNSUPPORTED://p' "$msgs") не поддерживается"; return 1; }
+  tag=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$ob")
+  # Проверяем outbound на самом бинаре до записи: неподдерживаемый протокол
+  # (hysteria2 в апстримном Xray) иначе ломает весь конфиг.
+  mktmp probe .json || return 1
+  py xray-probe "$probe" <<< "$ob"
+  if ! why=$(xray_test "$probe"); then
+    err "Этот Xray не принимает такой выход:"
+    sed 's/^/      /' <<< "$why"
+    [[ "$link" =~ ^(hysteria2|hy2):// ]] && info "Hysteria2 есть в Xray 26 и новее — обнови Xray: Установить / обновить"
+    return 1
+  fi
+  py xray-add "$XRAY_CONF" <<< "$ob" 2>/dev/null || rc=$?
+  (( rc == 3 )) && { err "Выход $tag уже есть"; return 1; }
+  (( rc == 0 )) || { err "Не удалось записать конфиг"; return 1; }
+  ok "Выход $tag добавлен и выбран активным"
+  if xray_is_up; then info "Туннель работает на прежнем выходе — перезапусти его"; fi
+}
+
+_xray_pick_tag() {  # → CHOSEN
+  local tags=() i c
+  mapfile -t tags < <(xray_tags)
+  (( ${#tags[@]} )) || { warn "Выходов нет — добавь выход ссылкой"; return 1; }
+  for i in "${!tags[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${tags[$i]}"; done
+  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 "${#tags[@]}" 0
+  (( c )) || return 1
+  CHOSEN="${tags[$((c - 1))]}"
+}
+
+xray_del_outbound() {
+  xray_installed || { err "Xray не установлен"; return 1; }
+  _xray_pick_tag || return 0
+  xray_del_tag "$CHOSEN"
+}
+
+# Клиенты удалённых выходов (и клиенты обфускатора) — на выход по умолчанию;
+# печатает, сколько их.
+_xray_peers_untag() {  # тег...
+  local f n=0 c
+  for f in "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do
+    [[ -f "$f" ]] || continue
+    c=$(awk -F'|' 'NR == FNR {d[$0] = 1; next} NF > 1 && ($2 in d) {c++} END {print c + 0}' <(printf '%s\n' "$@") "$f")
+    n=$((n + c))
+    awk -F'|' 'NR == FNR {d[$0] = 1; next} NF > 1 && ($2 in d) {print $1; next} {print}' \
+      <(printf '%s\n' "$@") "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
+  done
+  echo "$n"
+}
+
+xray_del_tag() {  # тег
+  local n
+  xray_tags | grep -qxF "$1" || { err "Выхода $1 нет"; return 1; }
+  py xray-del "$XRAY_CONF" "$1"
+  n=$(_xray_peers_untag "$1")
+  _xray_prepare
+  ok "Выход $1 удалён"
+  [[ "$1" == sub_* ]] && xray_sub_on && info "Это сервер подписки — при её обновлении он вернётся"
+  (( ${n:-0} )) && info "Его клиенты ($n) — теперь на выходе по умолчанию"
+  xray_is_up && xray_restart
+  return 0
+}
+
+# Режим входа Xray: native — свой inbound tun, tun2socks — через SOCKS.
+xray_mode() { if xray_tun_supported; then echo native; else echo tun2socks; fi; }
+
+_xray_prepare() { py xray-prepare "$XRAY_CONF" "$(xray_mode)" "$XRAY_PEERS"; }
+
+# Выход по умолчанию — для клиентов без своего выхода. Балансировщик выключается.
+xray_main_set() {  # тег
+  xray_installed || { err "Xray не установлен"; return 1; }
+  xray_tags | grep -qxF "$1" || { err "Выхода $1 нет"; return 1; }
+  py xray-main "$XRAY_CONF" "$1" || return 1
+  ok "Выход по умолчанию: $1"
+  if xray_is_up; then info "Перезапускаю туннель"; xray_restart; fi
+  return 0
+}
+
+# Выход клиента: тег или default (выход по умолчанию / балансировщик).
+# Клиент заодно включается в Xray.
+xray_client_out() {  # имя тег|default
+  local name="$1" tag="$2" ip old new
+  xray_installed || { err "Xray не установлен"; return 1; }
+  ip=$(clients_name_ip | awk -F'|' -v n="$name" '$1 == n {print $2; exit}')
+  [[ -n "$ip" ]] || { err "Клиента $name нет"; return 1; }
+  if [[ "$tag" != default ]]; then
+    xray_tags | grep -qxF "$tag" || { err "Выхода $tag нет"; return 1; }
+    if ! xray_tun_supported; then
+      err "Свой выход клиенту — только с inbound tun в самом Xray, а эта сборка его не умеет"
+      info "Обнови Xray: Туннели → Xray → Установить / обновить"
+      return 1
+    fi
+  fi
+  peers_sync "$XRAY_PEERS"; peers_seed "$XRAY_PEERS"
+  old=$(grep -E "^${ip//./\\.}(\||$)" "$XRAY_PEERS" | head -1)
+  new="$ip"; [[ "$tag" == default ]] || new="$ip|$tag"
+  peers_add "$XRAY_PEERS" "$ip" "$new"
+  ok "$name → $([[ "$tag" == default ]] && echo "выход по умолчанию" || echo "$tag")"
+  xray_is_up || return 0
+  # Правила по адресу в конфиге Xray меняются, только если выход клиента был
+  # или стал своим; иначе хватает маршрута клиента в xray0
+  if [[ "$old" != "$new" && ( "$old" == *"|"* || "$new" == *"|"* ) ]]; then
+    _xray_prepare
+    info "Перезапускаю туннель"; xray_restart
+  else
+    _tunnel_rules_refresh "$XRAY_PEERS" "$XRAY_IF" "$XRAY_TABLE"
+  fi
+  return 0
+}
+
+# «имя|ip|выход» клиентов Xray со своим выходом.
+xray_client_outs() {
+  local name ip line
+  [[ -f "$XRAY_PEERS" ]] || return 0
+  while IFS='|' read -r name ip; do
+    line=$(grep -E "^${ip//./\\.}\|" "$XRAY_PEERS" | head -1)
+    [[ -n "$line" ]] && echo "$name|$ip|${line#*|}"
+  done < <(clients_name_ip)
+  return 0
+}
+
+xray_main_menu() {
+  local tags=() i c
+  mapfile -t tags < <(xray_tags)
+  (( ${#tags[@]} )) || { warn "Выходов нет — добавь выход ссылкой"; return 0; }
+  echo -e "  Сейчас: ${W}$(py xray-main-get "$XRAY_CONF" | sed 's/^balancer$/балансировщик/')${N}"
+  _xray_pick_tag || return 0
+  xray_main_set "$CHOSEN"
+}
+
+xray_client_menu() {
+  local tags=() i c name cur
+  xray_installed || { err "Xray не установлен"; return 1; }
+  mapfile -t tags < <(xray_tags)
+  (( ${#tags[@]} >= 2 )) || { warn "Свой выход клиенту — когда выходов хотя бы два"; return 0; }
+  _pick_client || return 0
+  name="${CHOSEN%%$'\t'*}"
+  [[ -n "$name" ]] || { warn "У клиента нет имени"; return 0; }
+  cur=$(xray_client_outs | awk -F'|' -v n="$name" '$1 == n {print $3}')
+  echo -e "  Сейчас: ${W}${cur:-выход по умолчанию}${N}"
+  echo -e "  ${C}0)${N} Выход по умолчанию ${D}($(py xray-main-get "$XRAY_CONF" | sed 's/^balancer$/балансировщик/'))${N}"
+  for i in "${!tags[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${tags[$i]}"; done
+  read_choice c "${C}  Выход [0-${#tags[@]}]: ${N}" 0 "${#tags[@]}" 0
+  if (( c == 0 )); then xray_client_out "$name" default; else xray_client_out "$name" "${tags[$((c - 1))]}"; fi
+}
+
+xray_balancer() {  # стратегия
+  py xray-balancer "$XRAY_CONF" "$1" || return 1
+  if [[ "$1" == off ]]; then ok "Балансировщик выключен"; else ok "Балансировщик: $1"; fi
+  xray_is_up && xray_restart
+  return 0
+}
+
+# Observatory (leastPing|leastLoad): URL / интервал / параллельная проверка выходов.
+xray_obs_on() {
+  local b
+  if [[ -n "${API_RO:-}" ]]; then _xray_facts; b=$_XF_BAL
+  else b=$(py xray-balancer-get "$XRAY_CONF" 2>/dev/null) || return 1; fi
+  [[ "$b" == leastPing || "$b" == leastLoad ]]
+}
+
+xray_observatory() {  # url|interval|concurrency значение
+  local field="${1:-}" value="${2:-}"
+  [[ "$field" =~ ^(url|interval|concurrency)$ && -n "$value" ]] \
+    || { err "observatory: url URL | interval 10s|15s|30s|1m|2m | concurrency on|off"; return 1; }
+  xray_installed || { err "Xray не установлен"; return 1; }
+  py xray-observatory-set "$XRAY_CONF" "$field" "$value" >/dev/null || return 1
+  case "$field" in
+    url) ok "URL проверки: $value" ;;
+    interval) ok "Интервал проверки: $value" ;;
+    concurrency) ok "Параллельная проверка: $value" ;;
+  esac
+  xray_is_up && xray_restart
+  return 0
+}
+
+xray_observatory_menu() {
+  local c url interval conc=0 urls ivals line
+  xray_obs_on || { warn "Проверка выходов — только при leastPing или leastLoad"; return 0; }
+  line=$(py xray-observatory-get "$XRAY_CONF" shell 2>/dev/null) || return 1
+  IFS=$'\t' read -r url interval conc <<< "$line"
+  echo -e "  URL проверки: ${W}${url:-?}${N}"
+  echo -e "  Интервал    : ${W}${interval:-?}${N}"
+  echo -e "  Параллельно : ${W}$( (( conc )) && echo вкл || echo выкл)${N}"
+  echo -e "  ${C}1)${N} URL проверки ${D}— Google / Gstatic / Cloudflare / свой${N}"
+  echo -e "  ${C}2)${N} Интервал ${D}— 10s / 15s / 30s / 1m / 2m${N}"
+  echo -e "  ${C}3)${N} Параллельная проверка выходов ${D}— переключить${N}"
+  read_choice c "${C}  Выбор [1-3] (0 — назад): ${N}" 0 3 0
+  case "$c" in
+    1)
+      urls=("https://www.google.com/generate_204" "https://www.gstatic.com/generate_204"
+            "http://cp.cloudflare.com/generate_204")
+      echo -e "  ${C}1)${N} Google ${D}— ${urls[0]}${N}"
+      echo -e "  ${C}2)${N} Gstatic ${D}— ${urls[1]}${N}"
+      echo -e "  ${C}3)${N} Cloudflare ${D}— ${urls[2]}${N}"
+      echo -e "  ${C}4)${N} Свой URL"
+      read_choice c "${C}  URL [1-4] (0 — отмена): ${N}" 0 4 0
+      (( c )) || return 0
+      if (( c == 4 )); then
+        read_line url "${C}  http(s)://… : ${N}"
+        [[ -n "$url" ]] || return 0
+      else
+        url="${urls[$((c - 1))]}"
+      fi
+      xray_observatory url "$url" || true ;;
+    2)
+      ivals=(10s 15s 30s 1m 2m)
+      echo -e "  ${C}1)${N} 10s  ${C}2)${N} 15s  ${C}3)${N} 30s  ${C}4)${N} 1m  ${C}5)${N} 2m"
+      read_choice c "${C}  Интервал [1-5] (0 — отмена): ${N}" 0 5 0
+      (( c )) || return 0
+      xray_observatory interval "${ivals[$((c - 1))]}" || true ;;
+    3)
+      if (( conc )); then xray_observatory concurrency off || true
+      else xray_observatory concurrency on || true; fi ;;
+  esac
+}
+
+xray_balancer_menu() {
+  local c s=(random roundRobin leastPing leastLoad off) n bal max=5
+  n=$(xray_tags | grep -c . || true)
+  (( n >= 2 )) || { warn "Для балансировки нужно минимум 2 выхода"; return 0; }
+  bal=$(py xray-balancer-get "$XRAY_CONF")
+  echo -e "  Сейчас: ${W}$bal${N}"
+  echo -e "  ${C}1)${N} random ${D}— случайный выход${N}"
+  echo -e "  ${C}2)${N} roundRobin ${D}— по очереди${N}"
+  echo -e "  ${C}3)${N} leastPing ${D}— самый быстрый${N}"
+  echo -e "  ${C}4)${N} leastLoad ${D}— наименее загружен${N}"
+  echo -e "  ${C}5)${N} Выключить ${D}— первый выход${N}"
+  if [[ "$bal" == leastPing || "$bal" == leastLoad ]]; then
+    echo -e "  ${C}6)${N} Проверка выходов ${D}— URL / интервал / параллельно${N}"
+    max=6
+  fi
+  read_choice c "${C}  Выбор [1-$max] (0 — отмена): ${N}" 0 "$max" 0
+  (( c )) || return 0
+  if (( c == 6 )); then xray_observatory_menu; return; fi
+  xray_balancer "${s[$((c - 1))]}"
+}
+
+# ── РФ-сайты напрямую ─────────────────────────────────────
+# Базы runetfreedom лежат рядом с xray: ext:geoip_RU.dat / ext:geosite_RU.dat.
+xray_ru_update() {
+  local tmp f want rc bak="" why
+  mktmp tmp -d || return 1
+  for f in geoip geosite; do
+    gh_fetch "$XRAY_RUGEO_URL/$f.dat" "$tmp/$f.dat" 100000 any || { err "Не скачался $f.dat"; return 1; }
+    want=""
+    gh_fetch "$XRAY_RUGEO_URL/$f.dat.sha256sum" "$tmp/$f.sha" 64 any && want=$(awk '{print $1; exit}' "$tmp/$f.sha")
+    rc=0; sha256_check "$tmp/$f.dat" "$want" || rc=$?
+    (( rc == 1 )) && { err "$f.dat: контрольная сумма не совпала"; return 1; }
+  done
+  if [[ -f "$XRAY_ASSET_DIR/geoip_RU.dat" ]]; then
+    bak="$tmp/bak"; mkdir -p "$bak"
+    cp -a "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat "$bak/" 2>/dev/null || true
+  fi
+  install -m 644 "$tmp/geoip.dat" "$XRAY_ASSET_DIR/geoip_RU.dat"
+  install -m 644 "$tmp/geosite.dat" "$XRAY_ASSET_DIR/geosite_RU.dat"
+  if xray_ru_on && ! why=$(xray_test); then
+    err "Xray не принял новые базы: $why"
+    [[ -n "$bak" ]] && cp -a "$bak"/* "$XRAY_ASSET_DIR/" && warn "Возвращены прежние базы"
+    return 1
+  fi
+  ok "РФ-базы обновлены"
+}
+
+_xray_ru_timer() {
+  if [[ "$1" == off ]]; then remove_unit awg-xray-rugeo.timer awg-xray-rugeo.service; return 0; fi
+  write_unit awg-xray-rugeo.service <<EOF
 [Unit]
-Description=AWG Toolza — таймер продления HTTPS-сертификата
+Description=AWG Toolza — обновление РФ-баз Xray
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$SCRIPT_PATH --xray-ru-update
+EOF
+  write_unit awg-xray-rugeo.timer <<'EOF'
+[Unit]
+Description=AWG Toolza — обновление РФ-баз Xray раз в неделю
 
 [Timer]
-OnCalendar=*-*-* 04,16:20:00
-RandomizedDelaySec=45min
+OnCalendar=weekly
+RandomizedDelaySec=6h
 Persistent=true
 
 [Install]
 WantedBy=timers.target
-UNIT
-  systemctl enable --now "$CERT_TIMER" &>/dev/null || warn "Таймер продления не запустился: systemctl status $CERT_TIMER"
+EOF
+  systemctl enable --now awg-xray-rugeo.timer &>/dev/null || warn "Таймер обновления баз не включился"
 }
 
-# cert_issue ip [pause] | domain ИМЯ [pause] — pause: если порт 80 занят
-# службой, она останавливается на время выпуска и каждого продления.
-cert_issue() {
-  local kind="${1:-}" name="${2:-}" args=() ip pub holder unit pause="" rc=0 old out n
-  [[ "${*: -1}" == pause ]] && pause=1
-  [[ "$kind" == ip ]] && name=""
-  case "$kind" in
-    ip)
-      name=$(public_ip)
-      valid_ip "$name" && ! ip_is_private "$name" || { err "У сервера нет публичного IPv4 — сертификат на IP не выпустить"; return 1; }
-      # Сертификаты на IP Let's Encrypt выдаёт только с профилем shortlived
-      args=(--cert-profile shortlived --days 3) ;;
-    domain)
-      name="${name,,}"
-      valid_domain "$name" || { err "Нужен домен вида panel.example.com"; return 1; }
-      ip=$(getent ahostsv4 "$name" 2>/dev/null | awk 'NR == 1 {print $1}')
-      pub=$(public_ip)
-      [[ -n "$ip" ]] || { err "Домен $name не резолвится — проверь A-запись"; return 1; }
-      [[ "$ip" == "$pub" ]] || { err "A-запись $name ведёт на $ip, а IP сервера — $pub: Let's Encrypt не проверит владение"; return 1; } ;;
-    *) err "Сертификат: ip | domain ИМЯ"; return 1 ;;
-  esac
-  holder=$(cert_port80_holder)
-  if [[ -n "$holder" ]]; then
-    unit=$(cert_port80_unit)
-    if [[ -n "$pause" && -n "$unit" ]]; then
-      args+=(--pre-hook "systemctl stop $unit" --post-hook "systemctl start $unit")
-      warn "Порт 80 занят $unit — остановлю его на время выпуска (несколько секунд) и так же при каждом продлении"
-    else
-      err "Порт 80 занят ($holder): acme.sh слушает его сам на время выпуска и продления"
-      n=$(cert_find | grep -c . || true)
-      (( n > 0 )) && info "На сервере есть готовые сертификаты ($n) — их можно взять без порта 80"
-      [[ -n "$unit" ]] && info "Или выпуск с паузой $unit: служба останавливается на секунды выпуска и продления"
+xray_ru_toggle() {
+  xray_installed || { err "Xray не установлен"; return 1; }
+  if xray_ru_on; then xray_ru_set off
+  else
+    echo -e "  ${D}.ru/.su/.рф, сервисы «только из РФ» и РФ-IP пойдут с сервера напрямую —${N}"
+    echo -e "  ${D}нужно, когда сервер в РФ, а Xray ведёт за границу.${N}"
+    xray_ru_set on
+  fi
+}
+
+# РФ-сайты напрямую: on|off. Работающий туннель перезапускается.
+xray_ru_set() {
+  local bak why
+  xray_installed || { err "Xray не установлен"; return 1; }
+  if [[ "$1" == off ]]; then
+    xray_ru_on && { py xray-ru "$XRAY_CONF" off && _xray_ru_timer off; }
+    ok "РФ-сайты идут через туннель"
+  else
+    [[ -f "$XRAY_ASSET_DIR/geoip_RU.dat" && -f "$XRAY_ASSET_DIR/geosite_RU.dat" ]] || xray_ru_update || return 1
+    mktmp bak || return 1
+    cp -a "$XRAY_CONF" "$bak"
+    py xray-ru "$XRAY_CONF" on || return 1
+    if ! why=$(xray_test); then
+      cp -a "$bak" "$XRAY_CONF"
+      err "Xray отверг правила — конфиг возвращён: $why"
       return 1
     fi
+    _xray_ru_timer on
+    ok "РФ-сайты идут напрямую, базы обновляются раз в неделю"
   fi
-  acme_install || return 1
-  ufw_allow 80/tcp "$CERT_TAG"
-  info "Let's Encrypt: сертификат на $name…"
-  mkdir -p "$ACME_HOME"
-  out=$(acme --issue --server letsencrypt -d "$name" --standalone --httpport 80 --keylength ec-256 "${args[@]}" 2>&1) || rc=$?
-  # Без самого сертификата и путей к файлам acme.sh — только ход выпуска
-  printf '%s\n' "$out" | sed -e 's/^\[[^]]*\] //' -e '/-----BEGIN/,/-----END/d' \
-    | grep -vE '^$|^(Your cert|The intermediate|And the full-chain|ARI suggestedWindow|It is later than|[0-9]{4}-[0-9]{2}-[0-9]{2}T)' \
-    | tail -n 8
-  # 2 — сертификат уже выпущен и продлевать его рано
-  if (( rc != 0 && rc != 2 )); then
-    err "Let's Encrypt не выдал сертификат — проверь, что порт 80 открыт снаружи (и в файрволе хостера)"
+  if xray_is_up; then info "Перезапускаю туннель"; xray_restart; fi
+  return 0
+}
+
+# ── Подписка ──────────────────────────────────────────────
+# Адрес подписки — секрет (в нём ключ доступа к серверам провайдера): лежит в
+# sub.conf (600), в аргументы команд и журналы не попадает — curl получает
+# его конфигом через stdin, на экранах только сайт. Серверы подписки — выходы
+# с тегами sub_…: обновление заменяет только их, свои выходы (ссылкой) не
+# трогает. Каждый сервер проверяется на самом Xray; конфиг, который Xray не
+# принял, и подписка, через новые серверы которой не пошёл трафик, —
+# откатываются к прежним выходам. Таймер раз в час смотрит срок и идёт через
+# замок API — не мешает правкам из бота и панели.
+XSUB_WHY=""
+_xsub_get() { sed -n "s/^$1=//p" "$XRAY_SUB_CONF" 2>/dev/null | tail -1; }
+# Число из sub.conf (файл мог прийти из чужого бэкапа — в арифметику только цифры)
+_xsub_num() { local v; v=$(_xsub_get "$1"); [[ "$v" =~ ^[0-9]{1,20}$ ]] && echo "$v" || echo 0; }
+
+_xsub_set() {  # КЛЮЧ=ЗНАЧЕНИЕ...
+  local kv keys=()
+  mkdir -p "$XRAY_DIR"
+  for kv in "$@"; do keys+=("${kv%%=*}"); done
+  { grep -vE "^($(IFS='|'; echo "${keys[*]}"))=" "$XRAY_SUB_CONF" 2>/dev/null
+    for kv in "$@"; do printf '%s\n' "${kv//[$'\n\r']/ }"; done; } | write_file "$XRAY_SUB_CONF" 600
+}
+
+_xsub_fail() { XSUB_WHY="$1"; err "$1"; return 1; }
+
+xray_sub_on() { [[ -n "$(_xsub_get URL)" ]]; }
+
+# Сайт подписки для показа — адрес целиком секрет
+xray_sub_site() {  # [адрес]
+  local a="${1:-$(_xsub_get URL)}"
+  a="${a#*://}"; a="${a%%[/?#]*}"; echo "${a##*@}"
+}
+
+# Адрес: https (http — только с подтверждением insecure: его могут подменить
+# по дороге), без пробелов, кавычек и обратной косой — он уходит в конфиг curl
+_xsub_url_ok() {  # адрес 0|1
+  local u="$1" site
+  if (( ${#u} > 2048 )) || [[ -z "$u" || "$u" == *[[:space:]]* || "$u" == *[[:cntrl:]]* || "$u" == *'"'* || "$u" == *'\'* ]]; then
+    _xsub_fail "Адрес подписки: без пробелов и кавычек, не длиннее 2048 знаков"; return 1
+  fi
+  case "$u" in
+    https://*) ;;
+    http://*) [[ "$2" == 1 ]] || { _xsub_fail "Подписка по http: её могут подменить по дороге — нужен https или подтверждение"; return 3; } ;;
+    *) _xsub_fail "Адрес подписки начинается с https://"; return 1 ;;
+  esac
+  site=$(xray_sub_site "$u")
+  [[ -n "${site%%:*}" && "$site" != :* ]] || { _xsub_fail "В адресе подписки нет сайта"; return 1; }
+}
+
+# Скачать подписку в каталог: body и headers. Ответ больше XRAY_SUB_MAX — отказ.
+_xsub_fetch() {  # адрес 0|1 каталог
+  local url="$1" dir="$3" proto='=https' rc size why
+  [[ "$2" == 1 ]] && proto='=https,http'
+  printf 'url = "%s"\n' "$url" \
+    | curl -K - -sS -f -L --max-redirs 3 --proto "$proto" --proto-redir "$proto" --connect-timeout 15 \
+        --max-time 60 -A "$XRAY_SUB_UA" -D "$dir/headers" -o - 2>"$dir/err" \
+    | head -c $((XRAY_SUB_MAX + 1)) > "$dir/body"
+  rc=${PIPESTATUS[1]}
+  size=$(stat -c %s "$dir/body" 2>/dev/null || echo 0)
+  (( size > XRAY_SUB_MAX )) && { _xsub_fail "Подписка больше 2 МБ — это не список серверов"; return 1; }
+  (( rc == 0 )) && return 0
+  why=$(tail -1 "$dir/err" 2>/dev/null | sed 's/^curl: ([0-9]*) //')
+  why="${why//"$url"/$(xray_sub_site "$url")}"
+  case "$rc" in
+    1) why="перенаправление на другой протокол — запрещено" ;;
+    6) why="сайт подписки не найден (DNS)" ;;
+    7) why="сайт подписки недоступен" ;;
+    22) why="сервер подписки ответил ошибкой ${why##*error: }" ;;
+    28) why="сервер подписки не ответил за 60 с" ;;
+    47) why="слишком много перенаправлений" ;;
+  esac
+  _xsub_fail "Подписка не скачалась: ${why:-curl $rc}"
+}
+
+_xsub_count() { python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["items"]))' "$1"; }
+
+# Серверы подписки, которых этот Xray не принимает, — убрать (печатает их имена).
+# Сначала все разом; не принят конфиг — по одному.
+_xsub_probe() {  # parsed.json
+  local probe n i bad=()
+  probe=$(mktemp --suffix=.json /tmp/awg2.XXXXXX) || return 1
+  if py xray-sub-probe "$1" "$probe" && xray_test "$probe" >/dev/null; then rm -f "$probe"; return 0; fi
+  n=$(_xsub_count "$1") || { rm -f "$probe"; return 1; }
+  for ((i = 0; i < n; i++)); do
+    { py xray-sub-probe "$1" "$probe" "$i" && xray_test "$probe" >/dev/null; } || bad+=("$i")
+  done
+  rm -f "$probe"
+  (( ${#bad[@]} )) && py xray-sub-drop "$1" "${bad[@]}"
+  return 0
+}
+
+_xsub_rollback() {  # каталог копий
+  local f
+  cp -a "$1/config.json" "$XRAY_CONF"
+  if [[ -f "$1/sub.list" ]]; then cp -a "$1/sub.list" "$XRAY_SUB_LIST"; else rm -f "$XRAY_SUB_LIST"; fi
+  for f in "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do [[ -f "$1/${f##*/}" ]] && cp -a "$1/${f##*/}" "$f"; done
+  return 0
+}
+
+# Туннель Xray включён (работает или должен работать)
+_xray_enabled() { [[ -f "$XRAY_STATE" ]] || xray_is_up; }
+
+# Скачать, разобрать, проверить и применить подписку; записать её сведения.
+# Работающий туннель перезапускается, только если серверы поменялись.
+_xray_sub_sync() {  # адрес 0|1
+  local d res changed gone=() n bad moved="" why meta=() f
+  XSUB_WHY=""
+  mktmp d -d || return 1
+  _xsub_fetch "$1" "$2" "$d" || return 1
+  if ! py xray-sub-parse "$d/body" "$d/parsed.json" 2>"$d/perr"; then
+    _xsub_fail "Подписка: $(tail -1 "$d/perr")"; return 1
+  fi
+  bad=$(_xsub_probe "$d/parsed.json") || { _xsub_fail "Серверы подписки не проверены"; return 1; }
+  [[ -n "$bad" ]] && warn "Этот Xray не принимает серверы: $(paste -sd, <<< "$bad" | sed 's/,/, /g')"
+  n=$(_xsub_count "$d/parsed.json") || n=0
+  (( n > 0 )) || { _xsub_fail "Ни один сервер подписки не принят этим Xray — обнови Xray (Установить / обновить)"; return 1; }
+  mkdir -p "$d/bak" && cp -a "$XRAY_CONF" "$d/bak/config.json" || return 1
+  for f in "$XRAY_SUB_LIST" "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do [[ -f "$f" ]] && cp -a "$f" "$d/bak/"; done
+  if ! res=$(py xray-sub-apply "$XRAY_CONF" "$d/parsed.json" "$XRAY_SUB_LIST"); then
+    _xsub_rollback "$d/bak"; _xsub_fail "Конфиг Xray не записан"; return 1
+  fi
+  changed=$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d["changed"])); print("\n".join(d["gone"]))' "$res")
+  mapfile -t gone < <(tail -n +2 <<< "$changed" | grep .)
+  changed=$(head -1 <<< "$changed")
+  (( ${#gone[@]} )) && moved=$(_xray_peers_untag "${gone[@]}")
+  if ! _xray_prepare || ! why=$(xray_test); then
+    _xsub_rollback "$d/bak"
+    _xsub_fail "Xray не принял конфиг с подпиской — оставлены прежние выходы${why:+: $(head -1 <<< "$why")}"; return 1
+  fi
+  if (( changed )) && _xray_enabled; then
+    info "Серверы подписки поменялись — перезапускаю туннель"
+    if ! xray_restart; then
+      _xsub_rollback "$d/bak"; _xray_prepare || true
+      warn "Туннель с новыми серверами не поднялся — возвращаю прежние"
+      xray_up || true
+      _xsub_fail "Туннель с серверами подписки не поднялся (через них не идёт трафик) — оставлены прежние"; return 1
+    fi
+  fi
+  mapfile -t meta < <(py xray-sub-meta "$d/headers")
+  _xsub_set "${meta[@]}" "COUNT=$n" "SKIPPED=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("skipped", 0)))' "$d/parsed.json")" \
+    "UPDATED=$(date +%s)" "CHECKED=$(date +%s)" "ERROR="
+  ok "Подписка: серверов $n$( (( changed )) || echo ", без изменений")"
+  (( ${moved:-0} )) && info "Клиенты ушедших серверов ($moved) — на выходе по умолчанию"
+  return 0
+}
+
+# Задать подписку (сменить адрес): сразу скачивается и применяется; не вышло —
+# прежняя подписка остаётся как была.
+xray_sub_set() {  # адрес [insecure]
+  local url="$1" ins=0 rc=0
+  [[ "${2:-}" == insecure ]] && ins=1
+  xray_installed || { err "Сначала установи Xray"; return 1; }
+  _xsub_url_ok "$url" "$ins" || return $?
+  (( ins )) && warn "Подписка по http: её могут подменить по дороге"
+  _xray_sub_sync "$url" "$ins" || return 1
+  _xsub_set "URL=$url" "INSECURE=$ins"
+  _xray_sub_timer on
+  touch "$XRAY_DIR/.sub-heal" 2>/dev/null || true
+  log_info "xray: подписка $(xray_sub_site "$url")"
+  info "Обновляется сама раз в $(xray_sub_every) ч"
+  return "$rc"
+}
+
+xray_sub_every() {
+  local h; h=$(_xsub_num INTERVAL)
+  (( h >= 1 && h <= 24 )) && echo "$h" || echo "$XRAY_SUB_EVERY"
+}
+
+# Срок: прошёл интервал с удачного обновления; не чаще раза в час (и после неудачи)
+_xsub_due() {
+  local now; now=$(date +%s)
+  (( now - $(_xsub_num CHECKED) >= 3300 )) || return 1
+  (( now - $(_xsub_num UPDATED) >= $(xray_sub_every) * 3600 - 300 ))
+}
+
+xray_sub_update() {  # [auto] — auto: только если подошёл срок (таймер)
+  local url ins
+  xray_installed || { err "Xray не установлен"; return 1; }
+  if ! xray_sub_on; then [[ "${1:-}" == auto ]] && return 0; err "Подписка не задана"; return 1; fi
+  if [[ "${1:-}" == auto ]]; then
+    touch "$XRAY_DIR/.sub-heal" 2>/dev/null || true
+    _xsub_due || return 0
+  fi
+  url=$(_xsub_get URL); ins=0; [[ "$(_xsub_get INSECURE)" == 1 ]] && ins=1
+  if _xsub_url_ok "$url" "$ins" && _xray_sub_sync "$url" "$ins"; then return 0; fi
+  _xsub_set "CHECKED=$(date +%s)" "ERROR=${XSUB_WHY:-не обновилась}"
+  log_info "xray: подписка не обновилась — ${XSUB_WHY:-?}"
+  return 1
+}
+
+# Убрать подписку и её серверы. Если туннель держится только на них — отказ.
+xray_sub_off() {
+  local res changed gone=() subs=() moved=""
+  xray_installed || { err "Xray не установлен"; return 1; }
+  xray_sub_on || [[ -s "$XRAY_SUB_LIST" ]] || { info "Подписки нет"; return 0; }
+  if ! xray_tags | grep -qv '^sub_' && _xray_enabled; then
+    err "Туннель Xray работает только на серверах подписки — сначала выключи его или добавь свой выход ссылкой"
     return 1
   fi
-  mkdir -p "$CERT_DIR" && chmod 700 "$CERT_DIR"
-  # Был готовый сертификат — здесь ссылки на чужие файлы: acme.sh записал бы
-  # прямо в них и затёр сертификат той программы
-  rm -f "$CERT_FULL" "$CERT_KEY"
-  acme --install-cert -d "$name" --ecc --key-file "$CERT_KEY" --fullchain-file "$CERT_FULL" &>/dev/null
-  cert_installed || { err "Сертификат выпущен, но не скопирован в $CERT_DIR"; return 1; }
-  chmod 600 "$CERT_KEY"
-  # Прежний адрес больше не продлеваем — иначе таймер дёргал бы 80-й порт зря
-  old=$(cert_get name)
-  [[ "$(cert_get kind)" != external && -n "$old" && "$old" != "$name" ]] && acme --remove -d "$old" --ecc &>/dev/null
-  printf 'kind=%s\nname=%s\n' "$kind" "$name" | write_file "$CERT_STATE" 600
-  cert_timer_install
-  log_info "сертификат: $kind $name"
-  ok "Сертификат на $name до $(date -d "@$(cert_expires)" '+%d.%m.%Y %H:%M'), продлевается сам"
+  res=$(py xray-sub-apply "$XRAY_CONF" - "$XRAY_SUB_LIST") || { err "Конфиг Xray не записан"; return 1; }
+  changed=$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d["changed"])); print("\n".join(d["gone"]))' "$res")
+  mapfile -t gone < <(tail -n +2 <<< "$changed" | grep .)
+  changed=$(head -1 <<< "$changed")
+  # Клиенты на любом сервере подписки (и уже удалённом руками) — на выход по умолчанию
+  mapfile -t subs < <(cat "$XRAY_PEERS" "$XRAY_PEERS.wgobf" 2>/dev/null | awk -F'|' '$2 ~ /^sub_/ {print $2}' | sort -u)
+  (( ${#subs[@]} )) && moved=$(_xray_peers_untag "${subs[@]}")
+  _xray_prepare || true
+  rm -f "$XRAY_SUB_CONF" "$XRAY_SUB_LIST" "$XRAY_DIR/.sub-heal"
+  _xray_sub_timer off
+  log_info "xray: подписка убрана"
+  ok "Подписка убрана${gone[*]:+, её серверов: ${#gone[@]}}"
+  (( ${moved:-0} )) && info "Клиенты её серверов ($moved) — на выходе по умолчанию"
+  if (( changed )) && _xray_enabled; then info "Перезапускаю туннель"; xray_restart || true; fi
+  return 0
 }
 
-cert_remove() {
-  local name
-  name=$(cert_get name)
-  # Готовый сертификат чужой — убираем только свои ссылки на него
-  [[ "$(cert_get kind)" != external && -n "$name" && -x "$ACME_DIR/acme.sh" ]] && acme --remove -d "$name" --ecc &>/dev/null
-  remove_unit "$CERT_TIMER" "$CERT_SERVICE"
-  rm -rf "$CERT_DIR" "$CERT_STATE"
-  ufw_delete_matching "$CERT_TAG"
-  log_info "сертификат удалён"
-  ok "Сертификат удалён"
+_xray_sub_timer() {  # on|off
+  if [[ "$1" == off ]]; then remove_unit "$XRAY_SUB_TIMER" "${XRAY_SUB_TIMER%.timer}.service"; return 0; fi
+  write_unit "${XRAY_SUB_TIMER%.timer}.service" <<EOF
+[Unit]
+Description=AWG Toolza — подписка Xray: обновить, если подошёл срок
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=API_LOCK_WAIT=900
+TimeoutStartSec=1200
+ExecStart=$SCRIPT_PATH api xray sub update auto
+EOF
+  write_unit "$XRAY_SUB_TIMER" <<'EOF'
+[Unit]
+Description=AWG Toolza — подписка Xray: проверка раз в час
+
+[Timer]
+OnBootSec=300
+OnUnitActiveSec=3600
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl enable --now "$XRAY_SUB_TIMER" &>/dev/null || warn "Таймер подписки не включился"
 }
 
-cert_state_line() {
-  local exp k
-  cert_installed || { echo -e "${D}нет${N}"; return; }
-  exp=$(cert_expires)
-  case "$(cert_get kind)" in
-    ip) k=IP ;; external) k="готовый, $(cert_get source)" ;; *) k=домен ;;
+# Сторож: таймера нет (восстановили бэкап, Xray переустановлен) — поставить;
+# молчит больше трёх часов — перезапустить
+xray_sub_watchdog() {
+  local f="$XRAY_DIR/.sub-heal" age
+  xray_sub_on && xray_installed || return 0
+  if ! unit_enabled "$XRAY_SUB_TIMER"; then _xray_sub_timer on; touch "$f" 2>/dev/null; return 0; fi
+  [[ -f "$f" ]] || { touch "$f" 2>/dev/null; return 0; }
+  age=$(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) ))
+  (( age < 10800 )) && return 0
+  touch "$f"
+  timer_heal "$XRAY_SUB_TIMER"
+}
+
+xray_sub_status() {
+  local upd err tot exp
+  if ! xray_sub_on; then echo -e "  Подписка  : ${D}○ не задана${N}"; return 0; fi
+  upd=$(_xsub_num UPDATED); err=$(_xsub_get ERROR)
+  echo -e "  Подписка  : ${W}$(xray_sub_site)${N}$([[ -n "$(_xsub_get TITLE)" ]] && echo " ${D}($(_xsub_get TITLE))${N}") — серверов $(_xsub_num COUNT)"
+  (( upd )) && echo -e "  ${D}  обновлена $(date -d "@$upd" '+%d.%m %H:%M'), раз в $(xray_sub_every) ч${N}"
+  tot=$(_xsub_num TOTAL); exp=$(_xsub_num EXPIRE)
+  (( tot )) && echo -e "  ${D}  трафик $(fmt_bytes $(( $(_xsub_num UP) + $(_xsub_num DOWN) ))) из $(fmt_bytes "$tot")${N}"
+  (( exp )) && echo -e "  ${D}  действует до $(date -d "@$exp" '+%d.%m.%Y')${N}"
+  [[ -n "$err" ]] && echo -e "  ${Y}  ▲ $err${N}"
+  return 0
+}
+
+do_xray_sub_menu() {
+  local c url
+  xray_installed || { err "Сначала установи Xray"; return 1; }
+  echo ""
+  hdr "Подписка Xray"
+  echo -e "  ${D}Адрес подписки провайдера (3x-ui, Marzban, Remnawave…): её серверы становятся выходами"
+  echo -e "  Xray и обновляются сами. Свои выходы (ссылкой) не трогаются.${N}"
+  echo ""
+  xray_sub_status
+  echo ""
+  echo -e "  ${C}1)${N} $(xray_sub_on && echo "Сменить адрес" || echo "Задать адрес")"
+  xray_sub_on && echo -e "  ${C}2)${N} Обновить сейчас"
+  xray_sub_on && echo -e "  ${C}3)${N} Убрать подписку ${D}(и её серверы)${N}"
+  echo -e "  ${W}0)${N} ← Назад"
+  read_choice c "${C}  Выбор: ${N}" 0 "$(xray_sub_on && echo 3 || echo 1)" 0
+  case "$c" in
+    1) read_line url "${C}  Адрес подписки (https://…): ${N}"
+       url="${url//[[:space:]]/}"
+       [[ -n "$url" ]] || return 0
+       if [[ "$url" == http://* ]]; then
+         warn "Адрес по http: подписку могут подменить по дороге"
+         ask_yes "  Всё равно использовать? [y/N]: " n || return 0
+         xray_sub_set "$url" insecure
+       else
+         xray_sub_set "$url"
+       fi ;;
+    2) xray_sub_update ;;
+    3) read_confirm "${R}  Убрать подписку и её серверы? (введи yes): ${N}" || return 0
+       xray_sub_off ;;
   esac
-  echo -e "${W}$(cert_get name)${N} ${D}($k, до $(date -d "@${exp:-0}" '+%d.%m %H:%M'))${N}"
+}
+
+# ── Маршрутизация (awg-xray-routing.service) ──────────────
+xray_routing_run() {
+  local i nat=""
+  if [[ "${1:-}" == stop ]]; then rt_down "$XRAY_IF" "$XRAY_TABLE"; return 0; fi
+  # Inbound tun самого Xray выбирает выход клиента по его адресу — без NAT
+  grep -qx 'tun_mode=native' "$XRAY_STATE" 2>/dev/null && nat=nonat
+  for i in $(seq 1 40); do ip link show "$XRAY_IF" &>/dev/null && break; sleep 0.5; done
+  ip link show "$XRAY_IF" &>/dev/null || { echo "$XRAY_IF не появился" >&2; return 1; }
+  ip addr add "$XRAY_TUN_ADDR" dev "$XRAY_IF" 2>/dev/null || true
+  ip link set "$XRAY_IF" up
+  # Мёртвый выход — не повод оставить клиентов без интернета: ждём до
+  # минуты (при загрузке сеть поднимается не сразу), потом идём напрямую.
+  for i in $(seq 1 8); do
+    socks_probe "$XRAY_SOCKS" >/dev/null && { rt_up "$XRAY_IF" "$XRAY_TABLE" "$XRAY_PEERS" "" "$nat"; return; }
+    sleep 5
+  done
+  echo "через Xray трафик не идёт — клиенты Xray не переведены в туннель" >&2
+  echo "$XRAY_CHECK_HINT (Туннели → Xray → Диагностика)" >&2
+  return 1
+}
+
+_xray_emit_routing() {
+  emit_script "$XRAY_ROUTING_SCRIPT" 'xray_routing_run "$@"' XRAY_IF XRAY_TABLE XRAY_PEERS XRAY_STATE \
+    XRAY_TUN_ADDR XRAY_SOCKS XRAY_CHECK_HINT socks_probe "${RT_FUNCS[@]}" xray_routing_run
+}
+
+_xray_write_units() {  # режим
+  local mode="$1" after="$XRAY_UNIT"
+  _xray_emit_routing || return 1
+  write_unit "$XRAY_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — Xray
+After=network-online.target awg-quick@awg0.service
+Wants=network-online.target
+ConditionPathExists=$XRAY_STATE
+
+[Service]
+ExecStart=$XRAY_BIN run -c $XRAY_CONF
+# После перезапуска Xray (в том числе автоматического) xray0 создаётся
+# заново, а маршрут в таблице 201 умирает вместе со старым интерфейсом.
+ExecStartPost=-/usr/bin/systemctl --no-block restart $XRAY_ROUTING_UNIT
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  if [[ "$mode" == tun2socks ]]; then
+    after="$XRAY_UNIT $XRAY_TUN_UNIT"
+    # Флаги только в длинной форме: pflag на «-device» печатает usage и
+    # выходит с кодом 0 — юнит «работает» без интерфейса.
+    write_unit "$XRAY_TUN_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — xray0 через tun2socks
+After=$XRAY_UNIT
+PartOf=$XRAY_UNIT
+ConditionPathExists=$XRAY_STATE
+
+[Service]
+ExecStart=$T2S_BIN --device tun://$XRAY_IF --proxy socks5://$XRAY_SOCKS --loglevel warn
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  else
+    remove_unit "$XRAY_TUN_UNIT"
+  fi
+  # Условие — то же, что у Xray: без него при выключенном Xray (юниты включены,
+  # состояния нет — например, после восстановления бэкапа) загрузка ждала xray0
+  # ~20 с и юнит падал. PartOf пропущенного Xray этого не останавливает.
+  write_unit "$XRAY_ROUTING_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — маршруты клиентов в Xray
+After=$after awg-quick@awg0.service
+PartOf=$XRAY_UNIT
+ConditionPathExists=$XRAY_STATE
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=180
+ExecStart=$XRAY_ROUTING_SCRIPT start
+ExecStop=$XRAY_ROUTING_SCRIPT stop
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+# ── Включение / выключение ────────────────────────────────
+xray_up() {
+  local mode=native why owners i units
+  server_exists || { err "Сначала создай сервер"; return 1; }
+  xray_installed || { err "Сначала установи Xray"; return 1; }
+  xray_is_up && { info "Xray уже включён"; return 0; }
+  [[ -n "$(xray_tags)" ]] || { err "Нет ни одного выхода — добавь выход ссылкой"; return 1; }
+  tunnel_guard xray || return 1
+  if ! xray_tun_supported; then
+    mode=tun2socks
+    info "Эта сборка Xray без inbound tun — xray0 поднимет tun2socks"
+    t2s_install_bin || return 1
+  fi
+  peers_sync "$XRAY_PEERS"; peers_seed "$XRAY_PEERS"
+  py xray-prepare "$XRAY_CONF" "$mode" "$XRAY_PEERS" || { err "Не удалось подготовить конфиг"; return 1; }
+  # Прежние версии запускали Xray временными юнитами с теми же именами
+  systemctl stop "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
+  systemctl reset-failed "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
+  owners=$(xray_port_owners)
+  if [[ -n "$owners" ]]; then
+    err "$XRAY_SOCKS уже занят — Xray не запустится:"
+    sed 's/^/      /' <<< "$owners"
+    info "Если это забытый ручной запуск: pkill -f 'xray run'"
+    return 1
+  fi
+  if ! why=$(xray_test); then
+    err "Xray отверг конфиг:"
+    sed 's/^/      /' <<< "$why"
+    info "Разбор по выходам — «Диагностика»"
+    return 1
+  fi
+  printf 'active\nclient_net=%s\niface=%s\ntun_dev=%s\ntun_mode=%s\n' \
+    "$(server_net)" "$(uplink_iface)" "$XRAY_IF" "$mode" | write_file "$XRAY_STATE" 644
+  _xray_write_units "$mode" || return 1
+  units=("$XRAY_UNIT")
+  [[ "$mode" == tun2socks ]] && units+=("$XRAY_TUN_UNIT")
+  systemctl start "${units[@]}" &>/dev/null
+  for i in $(seq 1 20); do ip link show "$XRAY_IF" &>/dev/null && break; sleep 0.5; done
+  if ! unit_active "$XRAY_UNIT" || ! ip link show "$XRAY_IF" &>/dev/null; then
+    err "Xray не поднял $XRAY_IF: journalctl -u $XRAY_UNIT -n 30"
+    xray_down quiet
+    return 1
+  fi
+  info "Проверяю, идёт ли трафик через Xray..."
+  if ! why=$(socks_probe "$XRAY_SOCKS"); then
+    err "Через Xray трафик не идёт (ответ: $why) — туннель не включаю"
+    info "${XRAY_CHECK_HINT^}"
+    info "Клиенты остались на прямом маршруте"
+    xray_down quiet
+    return 1
+  fi
+  systemctl start "$XRAY_ROUTING_UNIT" || { err "Маршруты не применились: journalctl -u $XRAY_ROUTING_UNIT"; xray_down quiet; return 1; }
+  systemctl enable "${units[@]}" "$XRAY_ROUTING_UNIT" &>/dev/null
+  ok "Xray включён ($mode): клиентов через туннель — $(grep -c . "$XRAY_PEERS" || true)"
+}
+
+xray_down() {
+  # Состояние — раньше остановки: ExecStop маршрутов в режиме «блокировать»
+  # иначе удержал бы клиентов, а ConditionPathExists не даст Xray стартовать
+  rm -f "$XRAY_STATE"
+  systemctl stop "$XRAY_ROUTING_UNIT" &>/dev/null || true
+  systemctl disable "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
+  systemctl stop "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
+  systemctl reset-failed "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
+  rt_down "$XRAY_IF" "$XRAY_TABLE"
+  ip link del "$XRAY_IF" &>/dev/null || true
+  [[ "${1:-}" == quiet ]] || ok "Xray выключен — клиенты идут напрямую"
+}
+
+xray_restart() { xray_down quiet; xray_up; }
+
+xray_remove() {
+  read_confirm "${R}  Удалить Xray (бинарь, конфиг с выходами, службы)? (введи yes): ${N}" || return 0
+  xray_uninstall
+}
+
+xray_uninstall() {
+  xray_down quiet
+  remove_unit "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
+    "$XRAY_SUB_TIMER" "${XRAY_SUB_TIMER%.timer}.service"
+  rm -rf "$XRAY_DIR" "$XRAY_BIN" "$XRAY_ROUTING_SCRIPT" \
+    "$XRAY_ASSET_DIR"/geoip.dat "$XRAY_ASSET_DIR"/geosite.dat "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat
+  ok "Xray удалён"
+}
+
+# ── Статус и диагностика ──────────────────────────────────
+xray_status() {
+  local n total name tag fail t gone
+  if ! xray_installed; then echo -e "  Xray      : ${D}○ не установлен${N}"; return 0; fi
+  _xray_facts
+  echo -e "  Версия    : $(xray_version)"
+  fail=$(xray_fail)
+  if [[ "$fail" == notraffic ]]; then
+    echo -e "  Туннель   : ${R}▲ включён, но через выход трафик не идёт${N} — клиенты Xray не в туннеле"
+    echo -e "  ${D}  ${XRAY_CHECK_HINT^}${N}"
+  elif ip link show "$XRAY_IF" &>/dev/null; then
+    echo -e "  Туннель   : ${G}● включён${N} ${D}($(xray_state_get tun_mode))${N}"
+    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
+    echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через Xray"
+  elif [[ -f "$XRAY_STATE" ]]; then
+    echo -e "  Туннель   : ${R}▲ включён, но не запущен${N} — «Перезапустить»; не поднимется — «Диагностика»"
+  else
+    echo -e "  Туннель   : ${D}○ выключен${N}"
+  fi
+  echo -e "  Выходы    : ${W}${_XF_TAGS[*]:-нет}${N}"
+  echo -e "  Балансир  : $_XF_BAL"
+  if [[ "$_XF_BAL" == leastPing || "$_XF_BAL" == leastLoad ]] && [[ -n "$_XF_LINE" ]]; then
+    echo -e "  Проверка  : ${W}$_XF_LINE${N}"
+  fi
+  if (( ${#_XF_TAGS[@]} )); then
+    if [[ "$_XF_MAIN" == balancer ]]; then echo -e "  По умолч. : ${W}балансировщик${N}"
+    else echo -e "  По умолч. : ${W}$_XF_MAIN${N}"; fi
+  fi
+  xray_client_outs | while IFS='|' read -r name _ tag; do
+    gone=" (выхода нет — по умолчанию)"
+    for t in "${_XF_TAGS[@]}"; do [[ "$t" == "$tag" ]] && gone=""; done
+    echo -e "  ${D}  $name → $tag$gone${N}"
+  done
+  xray_ru_on && echo -e "  РФ-сайты  : ${G}напрямую${N}"
+  xray_sub_on && xray_sub_status
+  return 0
+}
+
+# Выходы, которых эта сборка Xray не принимает (по тегу в строке).
+xray_bad_outbounds() {
+  local t probe
+  mktmp probe .json || return 1
+  while IFS= read -r t; do
+    py xray-probe-tag "$XRAY_CONF" "$t" "$probe" && ! xray_test "$probe" >/dev/null && echo "$t"
+  done < <(xray_tags)
+  return 0
+}
+
+xray_fix() {
+  local bad=()
+  mapfile -t bad < <(xray_bad_outbounds)
+  if (( ${#bad[@]} )); then
+    py xray-del "$XRAY_CONF" "${bad[@]}"
+    _xray_peers_untag "${bad[@]}" >/dev/null
+  fi
+  _xray_prepare
+  if xray_test >/dev/null; then ok "Конфиг принят Xray${bad[*]:+, убраны: ${bad[*]}}"
+  else err "Конфиг всё ещё отвергается"; return 1; fi
+}
+
+xray_diagnose() {
+  local owners why bad=()
+  xray_installed || { err "Xray не установлен"; return 1; }
+  info "Бинарь: $("$XRAY_BIN" version 2>/dev/null | head -1)"
+  if xray_tun_supported; then info "Inbound tun: есть — xray0 поднимает сам Xray"
+  else info "Inbound tun: нет — xray0 поднимает tun2socks через $XRAY_SOCKS"; fi
+  owners=$(xray_port_owners)
+  if (( $(grep -c . <<< "$owners") > 1 )); then
+    err "На $XRAY_SOCKS слушают несколько процессов — трафик делится между ними:"
+    sed 's/^/      /' <<< "$owners"
+  elif [[ -n "$owners" ]]; then
+    info "$XRAY_SOCKS слушает: $owners"
+  fi
+  if why=$(xray_test); then ok "Конфиг принят Xray"; return 0; fi
+  err "Конфиг отвергнут:"
+  sed 's/^/      /' <<< "$why"
+  mapfile -t bad < <(xray_bad_outbounds)
+  if (( ${#bad[@]} )); then
+    warn "Эта сборка Xray не принимает выходы: ${bad[*]}"
+    if (( AUTO )); then info "Убрать их — «Починить конфиг»"
+    elif ask_yes "  Удалить их из конфига? [Y/n]: " y; then xray_fix; fi
+  else
+    info "Выходы по отдельности принимаются — дело в маршрутизации."
+    info "Включение туннеля само чинит ссылки на удалённые выходы."
+  fi
+}
+
+do_xray_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "Xray"
+    xray_status
+    echo ""
+    echo -e "  ${C}1)${N} Установить / обновить"
+    echo -e "  ${C}2)${N} Добавить выход (ссылка)"
+    echo -e "  ${C}s)${N} Подписка $(xray_sub_on && echo -e "${G}● $(xray_sub_site)${N}" || echo -e "${D}○ нет${N}")"
+    echo -e "  ${C}3)${N} Удалить выход"
+    echo -e "  ${C}4)${N} Балансировщик"
+    echo -e "  ${C}m)${N} Выход по умолчанию"
+    echo -e "  ${C}o)${N} Свой выход клиенту"
+    echo -e "  ${C}5)${N} Включить туннель"
+    echo -e "  ${C}6)${N} Выключить туннель"
+    echo -e "  ${C}7)${N} Перезапустить туннель"
+    echo -e "  ${C}8)${N} Клиенты в Xray"
+    echo -e "  ${C}9)${N} Диагностика"
+    echo -e "  ${C}r)${N} РФ-сайты напрямую $(xray_ru_on && echo -e "${G}● вкл${N}" || echo -e "${D}○ выкл${N}")"
+    echo -e "  ${R}d)${N} Удалить Xray"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "r|d|m|o|s"
+    case "$c" in
+      1) xray_install || true ;;
+      2) xray_add_outbound || true ;;
+      s) do_xray_sub_menu || true ;;
+      3) xray_del_outbound || true ;;
+      4) xray_balancer_menu || true ;;
+      m) xray_main_menu || true ;;
+      o) xray_client_menu || true ;;
+      5) xray_up || true ;;
+      6) xray_down ;;
+      7) xray_restart || true ;;
+      8) tunnel_peers_menu "Клиенты в Xray" "$XRAY_PEERS" "$XRAY_IF" "$XRAY_TABLE"; continue ;;
+      9) xray_diagnose || true ;;
+      r) xray_ru_toggle || true ;;
+      d) xray_remove || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# ═════ tun2socks ═════
+# tun2socks: все клиенты AWG уходят через внешний SOCKS5-прокси.
+# tun0 поднимает tun2socks, маршруты ставит скрипт из ExecStartPost —
+# поэтому после перезагрузки туннель восстанавливается целиком.
+# Маршрутизируется вся подсеть клиентов (таблица 100), без выбора клиентов.
+
+t2s_proxy() { head -1 "$T2S_CONF" 2>/dev/null | tr -d '[:space:]'; }
+
+_t2s_arch() {
+  case "$(uname -m)" in
+    x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;;
+    armv7l|armv7) echo armv7 ;; *) echo "" ;;
+  esac
+}
+
+# Бинарь нужен и туннелю tun2socks, и Xray без inbound tun.
+# Флаг --version именно длинный: pflag на «-version» выходит с кодом 2.
+t2s_install_bin() {
+  local arch tmp bin
+  "$T2S_BIN" --version &>/dev/null && return 0
+  arch=$(_t2s_arch)
+  [[ -n "$arch" ]] || { err "Архитектура $(uname -m) не поддерживается tun2socks"; return 1; }
+  need_cmds unzip:unzip || return 1
+  mktmp tmp -d || return 1
+  info "Скачиваю tun2socks..."
+  gh_fetch "https://github.com/xjasonlyu/tun2socks/releases/latest/download/tun2socks-linux-$arch.zip" \
+    "$tmp/t.zip" 500000 zip || { err "tun2socks не скачался ни напрямую, ни через зеркала"; return 1; }
+  unzip -qo "$tmp/t.zip" -d "$tmp/x" || { err "Архив tun2socks не распаковался"; return 1; }
+  # Имя бинаря в архиве меняется от релиза к релизу
+  bin=$(find "$tmp/x" -type f -name 'tun2socks*' | head -1)
+  [[ -n "$bin" ]] && head -c4 "$bin" | grep -q $'\x7fELF' || { err "В архиве нет бинаря tun2socks"; return 1; }
+  chmod 755 "$bin"
+  "$bin" --version &>/dev/null || { err "tun2socks не запускается на этой системе"; return 1; }
+  install -m 755 "$bin" "$T2S_BIN"
+  ok "tun2socks: $("$T2S_BIN" --version 2>/dev/null | head -1)"
+}
+
+# Точка входа ExecStartPost / ExecStopPost.
+t2s_routing_run() {
+  local i
+  if [[ "${1:-}" == stop ]]; then rt_down "$T2S_IF" "$T2S_TABLE"; return 0; fi
+  for i in $(seq 1 20); do ip link show "$T2S_IF" &>/dev/null && break; sleep 0.5; done
+  ip link show "$T2S_IF" &>/dev/null || { echo "$T2S_IF не появился" >&2; return 1; }
+  ip addr add "$T2S_ADDR" dev "$T2S_IF" 2>/dev/null || true
+  ip link set "$T2S_IF" up
+  sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
+  rt_up "$T2S_IF" "$T2S_TABLE" -
+}
+
+t2s_up() {
+  local proxy="${1:-$(t2s_proxy)}" why i
+  server_exists || { err "Сначала создай сервер"; return 1; }
+  [[ "$proxy" =~ ^[A-Za-z0-9._-]+:[0-9]+$ ]] || { err "Нужен адрес вида IP:ПОРТ (сейчас: ${proxy:-пусто})"; return 1; }
+  t2s_is_up && { info "tun2socks уже включён"; return 0; }
+  tunnel_guard tun2socks || return 1
+  t2s_install_bin || return 1
+  [[ -c /dev/net/tun ]] || modprobe tun 2>/dev/null || true
+  # Настоящий запрос через прокси до того, как трогать маршруты: мёртвый
+  # прокси иначе оставил бы всех клиентов без интернета.
+  info "Проверяю SOCKS5 $proxy..."
+  if ! why=$(socks_probe "$proxy"); then
+    err "Через $proxy трафик не идёт (ответ: $why) — туннель не включаю"
+    [[ "$proxy" == "$XRAY_SOCKS" || "$proxy" == "localhost:${XRAY_SOCKS##*:}" ]] \
+      && info "Это SOCKS-вход Xray — Xray включается в своём разделе (Туннели → Xray)"
+    return 1
+  fi
+  mkdir -p "$T2S_DIR"
+  echo "$proxy" | write_file "$T2S_CONF" 600
+  emit_script "$T2S_ROUTING_SCRIPT" 't2s_routing_run "$@"' T2S_IF T2S_TABLE T2S_ADDR \
+    "${RT_FUNCS[@]}" t2s_routing_run || return 1
+  write_unit "$T2S_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — клиенты через SOCKS5 (tun2socks)
+After=network-online.target awg-quick@awg0.service
+Wants=network-online.target
+
+[Service]
+ExecStart=$T2S_BIN --device tun://$T2S_IF --proxy socks5://$proxy --loglevel warn
+ExecStartPost=$T2S_ROUTING_SCRIPT start
+ExecStopPost=$T2S_ROUTING_SCRIPT stop
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  ip link del "$T2S_IF" &>/dev/null || true
+  if ! systemctl enable --now "$T2S_UNIT" &>/dev/null; then
+    err "tun2socks не запустился:"
+    journalctl -u "$T2S_UNIT" -n 15 --no-pager 2>/dev/null | sed 's/^/    /'
+    t2s_down quiet
+    return 1
+  fi
+  for i in $(seq 1 10); do grep -q "lookup $T2S_TABLE" <<< "$(ip rule show)" && break; sleep 0.5; done
+  ok "tun2socks включён: все клиенты идут через $proxy"
+}
+
+t2s_down() {
+  systemctl disable --now "$T2S_UNIT" &>/dev/null || true
+  systemctl reset-failed "$T2S_UNIT" &>/dev/null || true
+  rt_down "$T2S_IF" "$T2S_TABLE"
+  ip link del "$T2S_IF" &>/dev/null || true
+  [[ "${1:-}" == quiet ]] || ok "tun2socks выключен — клиенты идут напрямую"
+}
+
+t2s_remove() {
+  read_confirm "${R}  Удалить tun2socks (служба, бинарь, адрес прокси)? (введи yes): ${N}" || return 0
+  t2s_uninstall
+}
+
+t2s_uninstall() {
+  t2s_down quiet
+  remove_unit "$T2S_UNIT"
+  rm -rf "$T2S_DIR" "$T2S_ROUTING_SCRIPT"
+  # Бинарь нужен и Xray без inbound tun
+  [[ -f "$XRAY_STATE" && "$(xray_state_get tun_mode)" == tun2socks ]] || rm -f "$T2S_BIN"
+  ok "tun2socks удалён"
+}
+
+do_tun2socks_menu() {
+  local c p saved
+  while true; do
+    saved=$(t2s_proxy)
+    echo ""
+    hdr "tun2socks (все клиенты через SOCKS5)"
+    if t2s_is_up; then echo -e "  Статус : ${G}● включён${N}   Прокси: ${W}$saved${N}"
+    else echo -e "  Статус : ${D}○ выключен${N}${saved:+   Прокси: $saved}"; fi
+    echo ""
+    echo -e "  ${C}1)${N} Включить"
+    echo -e "  ${C}2)${N} Выключить"
+    echo -e "  ${C}3)${N} Журнал"
+    echo -e "  ${R}d)${N} Удалить"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d"
+    case "$c" in
+      1) echo -e "  ${D}Адрес SOCKS5-прокси, например 127.0.0.1:1080 или 5.6.7.8:1080${N}"
+         read_line p "${C}  IP:ПОРТ${saved:+ (Enter = $saved)}: ${N}"
+         t2s_up "${p:-$saved}" || true ;;
+      2) t2s_down ;;
+      3) journalctl -u "$T2S_UNIT" -n 50 --no-pager 2>/dev/null || true ;;
+      d) t2s_remove || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# ═════ exits ═════
+# AWG exit-ноды: клиенты выходят в интернет через другие AWG/WG-серверы.
+# Каждая нода — клиентский конфиг awg-exit-<имя>.conf с «Table = off»
+# (без него awg-quick увёл бы в ноду весь сервер вместе с SSH), поднимается
+# своим awg-quick@awg-exit-<имя>.
+#
+# Маршруты: общая таблица 202 (одна нода или ECMP между всеми), плюс
+# персональные таблицы 210-249 — клиенту можно назначить свою ноду.
+# Номер персональной таблицы — порядок ноды в отсортированном списке: между
+# остановкой и запуском правила пересоздаются целиком, поэтому сдвиг номера
+# после добавления ноды ничего не ломает.
+#
+# exits_state: «active|inactive», mode=all|peers, balancer=single|ecmp, single_exit=,
+# order= (запасные ноды общего выхода по порядку, через запятую),
+# new=off|shared (выход новых клиентов в режиме «выбранные»; пусто — напрямую)
+# exits_peers.list: «IP» — общий выход, «IP|нода» — персональная нода.
+#
+# Сторож (awg2-exits-health.timer, раз в 30 с) пробует выход в интернет через
+# каждую ноду. Упавшая выпадает: общий выход — первая живая по порядку
+# (основная → запасные; поднялась основная — общий выход возвращается на неё),
+# в ECMP — остальные живые, клиент упавшей персональной ноды идёт через общий
+# выход. Маршруты меняются в таблицах на ходу, правила клиентов не трогаются —
+# нет мгновения, когда клиент уходит напрямую. Упали все — как «Если туннель
+# упал»: «блокировать» держит клиентов, «напрямую» отпускает.
+
+exits_nodes() {
+  local f n
+  for f in "$EXITS_DIR"/awg-exit-*.conf; do
+    [[ -f "$f" ]] || continue
+    n="${f##*/awg-exit-}"; echo "${n%.conf}"
+  done | LC_ALL=C sort
+}
+
+# Ноды для карточек панели: имя, поднята, адрес, рукопожатие, принято, отдано,
+# протокол (awg — есть параметры обфускации, иначе wg), у сторожа: up|down
+# (пусто — ещё не проверялась), с какого времени, причина
+exits_node_rows() {
+  local n f ep up hs rx tx proto dump hst hsince hwhy
+  while IFS= read -r n; do
+    f="$EXITS_DIR/awg-exit-$n.conf"
+    ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$f" 2>/dev/null | head -1 | tr -d '\t\r')
+    if grep -qE '^[[:space:]]*(Jc|S1|H1)[[:space:]]*=' "$f" 2>/dev/null; then proto=awg; else proto=wg; fi
+    up=0 hs=0 rx=0 tx=0
+    if ip link show "awg-exit-$n" &>/dev/null; then
+      up=1
+      dump=$(awg show "awg-exit-$n" dump 2>/dev/null | sed -n 2p)
+      [[ -z "$dump" ]] || IFS=$'\t' read -r _ _ _ _ hs rx tx _ <<< "$dump"
+    fi
+    [[ "$hs" =~ ^[0-9]+$ ]] || hs=0; [[ "$rx" =~ ^[0-9]+$ ]] || rx=0; [[ "$tx" =~ ^[0-9]+$ ]] || tx=0
+    hst="" hsince=0 hwhy=""
+    if [[ -f "$EXITS_HEALTH_DIR/$n" ]]; then read -r hst _ _ hsince hwhy <<< "$(_exits_hstate "$n")"; fi
+    [[ "$hwhy" == - ]] && hwhy=""
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$up" "$ep" "$hs" "$rx" "$tx" "$proto" "$hst" "$hsince" "$hwhy"
+  done < <(exits_nodes)
+}
+
+exits_up_nodes() {
+  local n
+  while IFS= read -r n; do
+    if ip link show "awg-exit-$n" &>/dev/null; then echo "$n"; fi
+  done < <(exits_nodes)
+}
+
+exits_state_get() { sed -n "s/^$1=//p" "$EXITS_STATE" 2>/dev/null | head -1; }
+
+# exits_state_set ключ значение ... — ключи: state mode balancer single_exit order new
+exits_state_set() {
+  local st mode bal single order new
+  st=$(head -1 "$EXITS_STATE" 2>/dev/null || true)
+  [[ "$st" == active ]] || st=inactive
+  mode=$(exits_state_get mode); bal=$(exits_state_get balancer); single=$(exits_state_get single_exit)
+  order=$(exits_state_get order); new=$(exits_state_get new)
+  while (( $# >= 2 )); do
+    case "$1" in
+      state) st="$2" ;; mode) mode="$2" ;; balancer) bal="$2" ;; single_exit) single="$2" ;; order) order="$2" ;;
+      new) new="$2" ;;
+    esac
+    shift 2
+  done
+  mkdir -p "$EXITS_DIR"
+  printf '%s\nmode=%s\nbalancer=%s\nsingle_exit=%s\norder=%s\nnew=%s\n' "$st" "${mode:-all}" "${bal:-single}" "$single" \
+    "$order" "${new:-off}" | write_file "$EXITS_STATE" 600
+}
+
+exits_table_for() {  # нода → номер персональной таблицы
+  local n i=0
+  while IFS= read -r n; do
+    if [[ "$n" == "$1" ]]; then
+      (( EXITS_TABLE_BASE + i <= EXITS_TABLE_MAX )) || return 1
+      echo $(( EXITS_TABLE_BASE + i )); return 0
+    fi
+    i=$((i + 1))
+  done < <(exits_nodes)
+  return 1
+}
+
+exits_rules_clear() {
+  local t
+  for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
+    rt_rules_clear "$t"
+    ip route flush table "$t" 2>/dev/null || true
+  done
+}
+
+# ── Маршрутизация (awg-exits-routing.service) ─────────────
+# Правило клиента «IP[|нода]»: у своей ноды — её таблица. Нода живая — маршрут
+# через неё; упала или не поднята — в её таблице общий выход (вернётся нода —
+# сторож вернёт и маршрут, правило клиента не трогая); удалена — общая таблица.
+exits_peer_rule() {  # строка «живые ноды через пробел, по порядку»
+  local line="${1//[[:space:]]/}" live=() pip pnode="" table t
+  read -r -a live <<< "${2:-}"
+  pip="${line%%|*}"
+  [[ "$line" == *"|"* ]] && pnode="${line#*|}"
+  valid_ip "$pip" || return 0
+  table="$EXITS_TABLE"
+  if [[ -n "$pnode" ]] && t=$(exits_table_for "$pnode"); then
+    if [[ " ${live[*]} " == *" $pnode "* ]]; then
+      ip route replace default dev "awg-exit-$pnode" table "$t" 2>/dev/null && table="$t"
+    elif (( ${#live[@]} )); then
+      _exits_shared_route "$t" "${live[@]}" 2>/dev/null && table="$t"
+    else
+      table="$t"        # живых нет: в её таблице только «недоступно» (режим «блокировать»)
+    fi
+    [[ "$table" == "$t" ]] && rt_fail_route "$t"
+  fi
+  ip rule add from "$pip" lookup "$table" priority "$EXITS_TABLE" || true
+}
+
+# ── Сторож нод ────────────────────────────────────────────
+# Порядок нод общего выхода: основная (single_exit), запасные (order), затем
+# остальные по алфавиту. Удалённые выпадают.
+exits_order() {
+  local seen=" " n
+  for n in "$(exits_state_get single_exit)" $(tr ',' ' ' <<< "$(exits_state_get order)") $(exits_nodes); do
+    [[ -n "$n" && "$seen" != *" $n "* && -f "$EXITS_DIR/awg-exit-$n.conf" ]] || continue
+    seen+="$n "
+    echo "$n"
+  done
+}
+
+# Состояние ноды у сторожа: «up|down провалов_подряд удач_подряд с_какого причина»
+_exits_hstate() {
+  local s
+  s=$(cat "$EXITS_HEALTH_DIR/$1" 2>/dev/null)
+  echo "${s:-up 0 0 0 -}"
+}
+_exits_hset() { mkdir -p "$EXITS_HEALTH_DIR" && echo "$2 $3 $4 $5 $6" > "$EXITS_HEALTH_DIR/$1"; }
+exits_node_dead() { [[ "$(_exits_hstate "$1")" == "down "* ]]; }
+exits_dead_list() {  # → «нода:причина,…» упавших по мнению сторожа
+  local n why
+  while IFS= read -r n; do
+    exits_node_dead "$n" || continue
+    read -r _ _ _ _ why <<< "$(_exits_hstate "$n")"
+    echo "$n:$why"
+  done < <(exits_nodes) | paste -sd, -
+}
+
+# Живые ноды по порядку: интерфейс поднят и сторож не признал её упавшей
+exits_live_nodes() {
+  local n
+  while IFS= read -r n; do
+    ip link show "awg-exit-$n" &>/dev/null || continue
+    exits_node_dead "$n" && continue
+    echo "$n"
+  done < <(exits_order)
+}
+
+# Общий выход сейчас: «нода», «нода1+нода2» (ECMP) или пусто
+exits_shared_now() {
+  local live=()
+  mapfile -t live < <(exits_live_nodes)
+  (( ${#live[@]} )) || return 0
+  if [[ "$(exits_state_get balancer)" == ecmp ]] && (( ${#live[@]} > 1 )); then
+    (IFS=+; echo "${live[*]}")
+  else
+    echo "${live[0]}"
+  fi
+}
+
+# Маршрут общего выхода в таблицу: ECMP между живыми или первая живая по порядку
+_exits_shared_route() {  # таблица живые_ноды...
+  local t="$1" n args=()
+  shift
+  if [[ "$(exits_state_get balancer)" == ecmp ]] && (( $# > 1 )); then
+    for n in "$@"; do args+=(nexthop dev "awg-exit-$n" weight 1); done
+    if ip route replace default table "$t" "${args[@]}" 2>/dev/null; then
+      # Хеш по L4: соединение держится одной ноды, а не разъезжается по всем
+      sysctl -qw net.ipv4.fib_multipath_hash_policy=1 2>/dev/null || true
+      return 0
+    fi
+    echo "ядро не приняло ECMP — одна нода: $1" >&2
+  fi
+  ip route replace default dev "awg-exit-$1" table "$t" \
+    || { echo "не удалось поставить маршрут в таблицу $t" >&2; return 1; }
+}
+
+# Проба ноды. 0 — выход в интернет через неё есть; иначе в stdout причина:
+# link — интерфейс не поднят, silent — нода не отвечает (рукопожатия нет),
+# nonet — нода на связи, но выхода в интернет у неё нет
+_exits_probe() {
+  local dev="awg-exit-$1" t hs
+  ip link show "$dev" &>/dev/null || { echo link; return 1; }
+  if command -v ping &>/dev/null; then
+    for t in $EXITS_HC_TARGETS; do ping -c2 -i0.3 -W2 -I "$dev" "$t" &>/dev/null && return 0; done
+  fi
+  # ICMP режут — тогда HTTP через ноду
+  [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 --interface "$dev" "$EXITS_HC_URL" 2>/dev/null)" == 204 ]] \
+    && return 0
+  hs=$(awg show "$dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+  if [[ "$hs" =~ ^[0-9]+$ ]] && (( hs > 0 && $(date +%s) - hs < 180 )); then echo nonet; else echo silent; fi
+  return 1
+}
+
+# Интернет у самого сервера (молчат все ноды разом — дело может быть не в них)
+_exits_server_online() {
+  local t
+  if command -v ping &>/dev/null; then
+    for t in $EXITS_HC_TARGETS; do ping -c1 -W2 "$t" &>/dev/null && return 0; done
+  fi
+  [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 "$EXITS_HC_URL" 2>/dev/null)" == 204 ]]
+}
+
+_exits_hlog() { mkdir -p "$(dirname "$EXITS_HEALTH_LOG")" 2>/dev/null; echo "[$(date '+%F %T')] $*" >> "$EXITS_HEALTH_LOG"; }
+
+exits_why_text() {  # link|silent|nonet → пояснение
+  case "$1" in
+    link) echo "интерфейс не поднят" ;;
+    nonet) echo "на связи, но выхода в интернет нет" ;;
+    *) echo "не отвечает" ;;
+  esac
+}
+
+# Есть правила клиентов exit-нод (общая или персональные таблицы)
+_exits_has_rules() {
+  ip rule show 2>/dev/null | awk -v a="$EXITS_TABLE" -v lo="$EXITS_TABLE_BASE" -v hi="$EXITS_TABLE_MAX" '
+    $(NF - 1) == "lookup" && ($NF == a || ($NF >= lo && $NF <= hi)) { f = 1 } END { exit !f }'
+}
+
+# Живые ноды поменялись — маршруты на ходу. Правила клиентов не трогаем: так
+# нет мгновения, когда клиент уходит напрямую.
+exits_routing_refresh() {
+  local live=() rules n t
+  mapfile -t live < <(exits_live_nodes)
+  if ! _exits_has_rules; then
+    # Правил нет: ноды лежали в режиме «напрямую» (или маршруты ещё не ставились)
+    if (( ${#live[@]} )); then exits_routing_start; fi
+    return
+  fi
+  rules=$(ip rule show 2>/dev/null)
+  if (( ! ${#live[@]} )); then
+    if [[ "$(rt_fail_mode exits)" == block ]]; then
+      # Как при упавшем туннеле: в таблицах только «недоступно», клиенты ждут
+      for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
+        [[ "$t" == "$EXITS_TABLE" ]] || grep -qE "lookup $t\$" <<< "$rules" || continue
+        ip route flush table "$t" 2>/dev/null || true
+        ip route replace unreachable default metric 4096 table "$t" 2>/dev/null || true
+      done
+    else
+      exits_rules_clear
+    fi
+    return 0
+  fi
+  for n in "${live[@]}"; do rt_fw_up "awg-exit-$n"; done
+  _exits_shared_route "$EXITS_TABLE" "${live[@]}" || return 1
+  rt_fail_route "$EXITS_TABLE"
+  # Персональные ноды: живая — своя, упавшая — общий выход
+  while IFS= read -r n; do
+    t=$(exits_table_for "$n") || continue
+    grep -qE "lookup $t\$" <<< "$rules" || continue
+    if [[ " ${live[*]} " == *" $n "* ]]; then ip route replace default dev "awg-exit-$n" table "$t" 2>/dev/null || true
+    else _exits_shared_route "$t" "${live[@]}" || true; fi
+    rt_fail_route "$t"
+  done < <(exits_nodes)
+  return 0
+}
+
+# Проход сторожа: пробы, состояние нод, при перемене — маршруты
+exits_health_run() {
+  local nodes=() res=() pids=() i n r st fails oks since why now alive=0 changed=0 before after tmp
+  mapfile -t nodes < <(exits_nodes)
+  (( ${#nodes[@]} )) || return 0
+  # Пробы — разом и без блокировки: мёртвая нода отвечает таймаутом (~10 с),
+  # смена порядка и запуск маршрутов её не ждут
+  tmp=$(mktemp -d) || return 0
+  for i in "${!nodes[@]}"; do
+    ( if r=$(_exits_probe "${nodes[$i]}"); then r=ok; fi; echo "${r:-silent}" > "$tmp/$i" ) &
+    pids+=($!)
+  done
+  wait "${pids[@]}"
+  for i in "${!nodes[@]}"; do
+    res[i]=$(cat "$tmp/$i" 2>/dev/null); res[i]="${res[i]:-silent}"
+    [[ "${res[i]}" == ok ]] && alive=1
+  done
+  rm -rf "$tmp"
+  # Молчат все разом, а у сервера нет интернета — дело не в нодах: не трогаем
+  if (( ! alive )) && ! _exits_server_online; then
+    _exits_hlog "у сервера нет выхода в интернет — ноды не переключаю"
+    return 0
+  fi
+  { flock -w 60 9; } 2>/dev/null || true
+  before=$(exits_shared_now)
+  now=$(date +%s)
+  for i in "${!nodes[@]}"; do
+    n="${nodes[$i]}"
+    read -r st fails oks since why <<< "$(_exits_hstate "$n")"
+    if [[ "${res[$i]}" == ok ]]; then
+      fails=0; oks=$((oks + 1))
+      if [[ "$st" == down ]] && (( oks >= EXITS_HC_OKS )); then
+        st=up since=$now why=- changed=1
+        _exits_hlog "нода $n снова работает"
+      fi
+    else
+      oks=0; fails=$((fails + 1)) why="${res[$i]}"
+      # Интерфейс пропал — сразу: маршрута через него уже нет
+      if [[ "$st" == up ]] && { (( fails >= EXITS_HC_FAILS )) || [[ "$why" == link ]]; }; then
+        st=down since=$now changed=1
+        _exits_hlog "нода $n: $(exits_why_text "$why") (проверок подряд: $fails)"
+      fi
+    fi
+    _exits_hset "$n" "$st" "$fails" "$oks" "$since" "$why"
+  done
+  (( changed )) || return 0
+  rt_tunnel_on "$EXITS_TABLE" || return 0
+  exits_routing_refresh
+  after=$(exits_shared_now)
+  if [[ "$after" != "$before" ]]; then
+    if [[ -n "$after" ]]; then _exits_hlog "общий выход: ${before:-нет} → $after"
+    elif [[ "$(rt_fail_mode exits)" == block ]]; then _exits_hlog "живых нод нет — клиенты удержаны (режим «блокировать»)"
+    else _exits_hlog "живых нод нет — клиенты идут напрямую"; fi
+  fi
+  return 0
+}
+
+exits_routing_start() {
+  local mode up=() live=() n i net line
+  mode=$(exits_state_get mode); mode="${mode:-all}"
+  # При загрузке интерфейсы нод появляются не сразу
+  for i in $(seq 1 20); do
+    mapfile -t up < <(exits_up_nodes)
+    (( ${#up[@]} == $(exits_nodes | grep -c .) )) && break
+    sleep 0.5
+  done
+  (( ${#up[@]} )) || { echo "ни одна exit-нода не поднята" >&2; return 1; }
+  mapfile -t live < <(exits_live_nodes)
+  net=$(server_net) || return 1
+  rt_release_held "$EXITS_TABLE"
+  exits_rules_clear
+  for n in "${up[@]}"; do rt_fw_up "awg-exit-$n"; done
+  if (( ${#live[@]} )); then _exits_shared_route "$EXITS_TABLE" "${live[@]}" || return 1; fi
+  # Режим «блокировать»: нода упала — клиенты в «недоступно», а не напрямую
+  rt_fail_route "$EXITS_TABLE"
+  # Живых нод нет (сторож признал все упавшими), режим «напрямую» — клиентов не ведём
+  if (( ! ${#live[@]} )) && [[ "$(rt_fail_mode exits)" != block ]]; then
+    echo "живых exit-нод нет — клиенты идут напрямую" >&2
+    return 0
+  fi
+  # Клиенты WG + обфускатора — своим списком, при любом режиме клиентов AWG
+  if [[ -f "$EXITS_PEERS.wgobf" ]]; then
+    while IFS= read -r line; do exits_peer_rule "$line" "${live[*]}"; done < "$EXITS_PEERS.wgobf"
+  fi
+  if [[ "$mode" == all ]]; then
+    ip rule add from "$net" lookup "$EXITS_TABLE" priority "$EXITS_TABLE"
+    return 0
+  fi
+  [[ -f "$EXITS_PEERS" ]] || return 0
+  while IFS= read -r line; do exits_peer_rule "$line" "${live[*]}"; done < "$EXITS_PEERS"
+}
+
+exits_routing_stop() {
+  local n t rules
+  # «Блокировать» и exit-ноды включены — остановка (перезапуск, сбой), а не
+  # выключение: клиенты остаются в своих таблицах, там только «недоступно»
+  if [[ "$(rt_fail_mode exits)" == block ]] && rt_tunnel_on "$EXITS_TABLE"; then
+    rules=$(ip rule show 2>/dev/null)
+    for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
+      [[ "$t" == "$EXITS_TABLE" ]] || grep -qE "lookup $t\$" <<< "$rules" || continue
+      ip route flush table "$t" 2>/dev/null || true
+      ip route replace unreachable default metric 4096 table "$t" 2>/dev/null || true
+    done
+    mkdir -p "$(dirname "$TUNFAIL_LOG")" 2>/dev/null
+    echo "[$(date '+%F %T')] exit-ноды остановлены — клиенты удержаны до их возврата (режим «блокировать»)" >> "$TUNFAIL_LOG" 2>/dev/null
+  else
+    exits_rules_clear
+  fi
+  while IFS= read -r n; do rt_fw_down "awg-exit-$n"; done < <(exits_nodes)
+  return 0
+}
+
+# Точка входа службы маршрутов и сторожа. Один замок: перезапуск маршрутов и
+# проход сторожа не должны переставлять таблицы одновременно.
+exits_routing_run() {
+  exec 9>"$EXITS_LOCK"
+  # Сторож берёт блокировку сам — после проб
+  [[ "${1:-}" == health ]] || flock -w 60 9 || true
+  case "${1:-start}" in
+    stop) exits_routing_stop ;;
+    health) exits_health_run ;;
+    refresh) exits_routing_refresh ;;
+    *) exits_routing_start ;;
+  esac
+}
+
+_exits_write_unit() {
+  emit_script "$EXITS_SCRIPT" 'exits_routing_run "$@"' EXITS_DIR EXITS_STATE EXITS_PEERS EXITS_TABLE \
+    EXITS_TABLE_BASE EXITS_TABLE_MAX EXITS_HEALTH_DIR EXITS_LOCK EXITS_HEALTH_LOG EXITS_HC_FAILS EXITS_HC_OKS \
+    EXITS_HC_TARGETS EXITS_HC_URL exits_nodes exits_up_nodes exits_state_get exits_table_for \
+    exits_rules_clear exits_peer_rule exits_order _exits_hstate _exits_hset exits_node_dead exits_live_nodes \
+    exits_shared_now _exits_shared_route _exits_probe _exits_server_online _exits_hlog exits_why_text \
+    _exits_has_rules exits_routing_refresh exits_health_run \
+    exits_routing_start exits_routing_stop exits_routing_run "${RT_FUNCS[@]}" || return 1
+  write_unit "$EXITS_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — маршруты клиентов через exit-ноды
+After=network-online.target awg-quick@awg0.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$EXITS_SCRIPT start
+ExecStop=$EXITS_SCRIPT stop
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  write_unit "$EXITS_HEALTH_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — сторож exit-нод: выход в интернет через каждую, общий выход на живую
+
+[Service]
+Type=oneshot
+ExecStart=$EXITS_SCRIPT health
+EOF
+  write_unit "$EXITS_HEALTH_TIMER" <<'EOF'
+[Unit]
+Description=AWG Toolza — сторож exit-нод: проверка раз в 30 секунд
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Список «выбранных» при переходе в них из режима «все клиенты». all —
+# действие над одним клиентом относительно «все» (exits_client, меню): в
+# списке все клиенты. Иначе («выбранные» кнопкой, exits up peers) — прежний
+# выбор, а если его нет или он пуст (после «никто», сброса сервера) — тоже
+# все: пустой список увёл бы мимо нод вообще всех. В режиме «выбранные»
+# пустой список — сознательное «никто», его не трогаем.
+_exits_seed_peers() {  # [all]
+  mkdir -p "$(dirname "$EXITS_PEERS")"
+  peers_sync "$EXITS_PEERS"
+  if [[ "$(exits_state_get mode)" == peers ]]; then peers_seed "$EXITS_PEERS"; return 0; fi
+  if [[ "${1:-}" == all ]] || ! grep -q . "$EXITS_PEERS" 2>/dev/null; then peers_all "$EXITS_PEERS"; fi
+  return 0
+}
+
+exits_reapply() { exits_is_up && systemctl restart "$EXITS_UNIT" &>/dev/null; return 0; }
+
+# ── Включение / выключение ────────────────────────────────
+exits_up() {  # all|peers
+  local mode="${1:-$(exits_state_get mode)}"
+  mode="${mode:-all}"
+  server_exists || { err "Сначала создай сервер"; return 1; }
+  [[ -n "$(exits_up_nodes)" ]] || { err "Ни одна exit-нода не поднята — добавь или перезапусти ноду"; return 1; }
+  # Список клиентов режима peers — до проверки «уже включено»: иначе при
+  # переключении all → peers на ходу файла нет, и маршруты не получает никто.
+  if [[ "$mode" == peers ]]; then _exits_seed_peers; fi
+  if exits_is_up; then exits_state_set mode "$mode"; exits_reapply; ok "Режим: $mode"; return 0; fi
+  tunnel_guard exits || return 1
+  exits_state_set state active mode "$mode"
+  _exits_write_unit || return 1
+  if ! systemctl enable --now "$EXITS_UNIT" &>/dev/null; then
+    err "Маршрутизация не запустилась:"
+    journalctl -u "$EXITS_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+    exits_down quiet
+    return 1
+  fi
+  systemctl enable --now "$EXITS_HEALTH_TIMER" &>/dev/null || warn "Сторож exit-нод не запустился — автопереключения не будет"
+  if [[ "$mode" == all ]]; then ok "Exit-ноды включены: все клиенты идут через них"
+  else ok "Exit-ноды включены: клиентов в списке — $(grep -c . "$EXITS_PEERS" || true)"; fi
+}
+
+exits_down() {
+  # Состояние — раньше остановки: в режиме «блокировать» ExecStop иначе удержал бы клиентов
+  [[ -f "$EXITS_STATE" ]] && exits_state_set state inactive
+  systemctl disable --now "$EXITS_HEALTH_TIMER" &>/dev/null || true
+  rm -rf "$EXITS_HEALTH_DIR"
+  systemctl disable --now "$EXITS_UNIT" &>/dev/null || true
+  systemctl reset-failed "$EXITS_UNIT" &>/dev/null || true
+  exits_routing_stop
+  [[ "${1:-}" == quiet ]] || ok "Exit-ноды выключены — клиенты идут напрямую"
+}
+
+# ── Ноды ──────────────────────────────────────────────────
+exits_add() {
+  local name c tmp path
+  read_line name "${C}  Имя ноды (латиница/цифры/_, до 6 символов): ${N}"
+  [[ -n "$name" ]] || return 0
+  mktmp tmp || return 1
+  echo -e "  ${C}1)${N} Вставить текст конфига"
+  echo -e "  ${C}2)${N} Путь к файлу .conf"
+  read_choice c "${C}  Выбор [1-2] (Enter = 1): ${N}" 1 2 1
+  if [[ "$c" == 1 ]]; then
+    echo -e "  Вставь клиентский конфиг AWG/WG целиком, затем Enter и Ctrl+D:"
+    cat > "$tmp"
+  else
+    read_line path "${C}  Путь: ${N}"
+    [[ -f "$path" ]] || { err "Файла нет: $path"; return 1; }
+    cat "$path" > "$tmp"
+  fi
+  exits_node_add "$name" "$tmp" || return 1
+  if ask_yes "  Сделать её основным выходом? [Y/n]: " y; then exits_balance single "$name"; else exits_reapply; fi
+}
+
+# exits_node_add ИМЯ ФАЙЛ — поставить ноду из клиентского конфига AWG/WG.
+exits_node_add() {
+  local name="$1" tmp f i
+  [[ "$name" =~ ^[A-Za-z0-9_]{1,6}$ ]] || { err "Имя ноды: латиница, цифры, _, до 6 символов"; return 1; }
+  f="$EXITS_DIR/awg-exit-$name.conf"
+  [[ -f "$f" ]] && { err "Нода $name уже есть"; return 1; }
+  [[ -s "$2" ]] || { err "Пустой конфиг"; return 1; }
+  mktmp tmp || return 1
+  cat "$2" > "$tmp"
+  grep -qiE '^\s*\[Interface\]' "$tmp" || { err "Нет секции [Interface]"; return 1; }
+  grep -qiE '^\s*Endpoint\s*=' "$tmp" || { err "Нет Endpoint — это не клиентский конфиг"; return 1; }
+  # Table = off (иначе через ноду уйдёт весь сервер) и без DNS (awg-quick
+  # переписал бы resolv.conf сервера или упал без resolvconf)
+  py exit-conf-fix "$tmp" && grep -qiE '^\s*Table\s*=\s*off' "$tmp" \
+    || { err "Не удалось подготовить конфиг — ноду не ставлю"; return 1; }
+  install -m 600 "$tmp" "$f"
+  systemctl enable --now "awg-quick@awg-exit-$name" &>/dev/null || true
+  for i in $(seq 1 10); do ip link show "awg-exit-$name" &>/dev/null && break; sleep 0.5; done
+  if ! ip link show "awg-exit-$name" &>/dev/null; then
+    err "Нода не поднялась:"
+    journalctl -u "awg-quick@awg-exit-$name" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
+    systemctl disable --now "awg-quick@awg-exit-$name" &>/dev/null || true
+    rm -f "$f"
+    return 1
+  fi
+  ok "Нода $name поднята"
+}
+
+_exits_node_line() {  # нода → строка статуса
+  local n="$1" dev="awg-exit-$1" hs now ago rx tx st since why
+  if exits_node_dead "$n"; then
+    read -r st _ _ since why <<< "$(_exits_hstate "$n")"
+    echo -e "${R}▲ не отвечает с $(date -d "@$since" '+%d.%m %H:%M' 2>/dev/null)${N} ${D}— $(exits_why_text "$why"), выпала из общего выхода${N}"
+    return
+  fi
+  if ! ip link show "$dev" &>/dev/null; then echo -e "${R}○ лежит${N}"; return; fi
+  hs=$(awg show "$dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
+  now=$(date +%s)
+  read -r rx tx < <(awg show "$dev" transfer 2>/dev/null | awk '{print $2, $3; exit}')
+  if [[ -z "$hs" || "$hs" == 0 ]]; then echo -e "${Y}● поднята, рукопожатия нет${N}"
+  else
+    ago=$(( now - hs ))
+    if (( ago < 180 )); then echo -e "${G}● связь $(fmt_duration "$ago") назад${N} ${D}↓$(fmt_bytes "${rx:-0}") ↑$(fmt_bytes "${tx:-0}")${N}"
+    else echo -e "${Y}● последнее рукопожатие $(fmt_duration "$ago") назад${N}"; fi
+  fi
+}
+
+exits_list() {  # [fast] — без проверки выхода в интернет через ноды
+  local nodes=() n ip sample
+  mapfile -t nodes < <(exits_nodes)
+  (( ${#nodes[@]} )) || { info "Нод нет"; return 0; }
+  for n in "${nodes[@]}"; do
+    echo -e "  ${W}$n${N}  $(_exits_node_line "$n")"
+    if [[ "${1:-}" != fast ]] && ip link show "awg-exit-$n" &>/dev/null; then
+      ip=$(iface_egress_ip "awg-exit-$n" 5)
+      if [[ -n "$ip" ]]; then echo -e "      выход в интернет: ${G}$ip${N}"; else echo -e "      ${R}выхода в интернет нет${N}"; fi
+    fi
+  done
+  if exits_is_up; then
+    sample=$(clients_name_ip | head -1 | cut -d'|' -f2)
+    [[ -n "$sample" ]] && echo -e "  ${D}Маршрут клиента $sample: $(ip route get 1.1.1.1 from "$sample" iif "$AWG_IF" 2>/dev/null | head -1)${N}"
+  fi
+}
+
+exits_delete() {
+  local nodes=() c n
+  mapfile -t nodes < <(exits_nodes)
+  (( ${#nodes[@]} )) || { info "Нод нет"; return 0; }
+  for c in "${!nodes[@]}"; do echo -e "  ${C}$((c + 1)))${N} ${nodes[$c]}"; done
+  read_choice c "${C}  Удалить ноду (0 — отмена): ${N}" 0 "${#nodes[@]}" 0
+  (( c )) || return 0
+  n="${nodes[$((c - 1))]}"
+  ask_yes "  Удалить ноду $n? [y/N]: " n || return 0
+  exits_node_del "$n"
+}
+
+exits_node_del() {  # имя
+  local n="$1" f
+  [[ -f "$EXITS_DIR/awg-exit-$n.conf" ]] || { err "Ноды $n нет"; return 1; }
+  exits_is_up && exits_routing_stop
+  systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true
+  rm -f "$EXITS_DIR/awg-exit-$n.conf" "$EXITS_HEALTH_DIR/$n"
+  # Клиенты этой ноды переходят на общий выход
+  for f in "$EXITS_PEERS" "$EXITS_PEERS.wgobf"; do [[ -f "$f" ]] && sed -i "s/|$n\$//" "$f"; done
+  [[ "$(exits_state_get single_exit)" == "$n" ]] && exits_state_set single_exit ""
+  ok "Нода $n удалена"
+  if exits_is_up; then
+    if [[ -n "$(exits_up_nodes)" ]]; then exits_reapply; else warn "Нод не осталось"; exits_down; fi
+  fi
+}
+
+exits_balancer_menu() {
+  local up=() c i
+  mapfile -t up < <(exits_up_nodes)
+  (( ${#up[@]} )) || { warn "Ни одна нода не поднята"; return 0; }
+  echo -e "  Сейчас: ${W}$(exits_state_get balancer)${N} $(exits_state_get single_exit)"
+  echo -e "  ${C}1)${N} Одна нода"
+  if (( ${#up[@]} > 1 )); then echo -e "  ${C}2)${N} ECMP ${D}— все поднятые ноды${N}"
+  else echo -e "  ${D}2) ECMP — нужны две поднятые ноды${N}"; fi
+  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 2 0
+  case "$c" in
+    1) for i in "${!up[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${up[$i]}"; done
+       read_choice i "${C}  Нода: ${N}" 1 "${#up[@]}"
+       exits_balance single "${up[$((i - 1))]}" ;;
+    2) (( ${#up[@]} > 1 )) && exits_balance ecmp ;;
+  esac
+  return 0
+}
+
+# Порядок общего выхода: первая — основная, дальше запасные. Меняется на ходу,
+# без перезапуска маршрутов.
+exits_set_order() {  # нода...
+  local n seen=" " list=()
+  (( $# )) || { err "Порядок: нода [нода...]"; return 1; }
+  for n in "$@"; do
+    [[ -f "$EXITS_DIR/awg-exit-$n.conf" ]] || { err "Ноды $n нет"; return 1; }
+    [[ "$seen" == *" $n "* ]] && continue
+    seen+="$n "
+    list+=("$n")
+  done
+  exits_state_set single_exit "${list[0]}" order "$(IFS=,; echo "${list[*]:1}")"
+  ok "Порядок общего выхода: $(exits_order | paste -sd' ' | sed 's/ / → /g')"
+  if exits_is_up; then "$EXITS_SCRIPT" refresh || true; fi
+}
+
+# exits_balance single НОДА | ecmp
+exits_balance() {
+  case "$1" in
+    single) [[ -f "$EXITS_DIR/awg-exit-${2:-}.conf" ]] || { err "Ноды ${2:-?} нет"; return 1; }
+            exits_state_set balancer single single_exit "$2" ;;
+    ecmp) (( $(exits_up_nodes | grep -c . || true) > 1 )) || { err "Для ECMP нужны две поднятые ноды"; return 1; }
+          exits_state_set balancer ecmp ;;
+    *) err "Балансировка: single НОДА | ecmp"; return 1 ;;
+  esac
+  ok "Балансировка: $1${2:+ $2}"
+  exits_reapply
+}
+
+# Клиент и exit-ноды: exits_client ИМЯ off|shared|НОДА. Переводит в выборочный режим.
+# exits_client ИМЯ|all|none off|shared|НОДА — выход клиента; all — все клиенты
+# через ноды (у кого своя нода, она остаётся), none — никто: все напрямую.
+# Режим при этом — «выбранные клиенты»; маршруты перезапускаются один раз.
+# Массовая форма — только без второго аргумента: клиент может называться
+# «all» или «none», и «exits client all off» — про него, а не про всех.
+exits_client() {
+  local ip
+  if [[ ( "$1" == all || "$1" == none ) && -z "${2:-}" ]]; then
+    mkdir -p "$(dirname "$EXITS_PEERS")"
+    peers_sync "$EXITS_PEERS"
+    if [[ "$1" == all ]]; then
+      peers_all "$EXITS_PEERS"
+    else
+      : > "$EXITS_PEERS"
+    fi
+    exits_state_set mode peers
+    exits_reapply
+    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(clients_name_ip | grep -c . || true)"
+    return 0
+  fi
+  ip=$(clients_name_ip | awk -F'|' -v n="$1" '$1 == n {print $2; exit}')
+  [[ -n "$ip" ]] || { err "Клиента $1 нет"; return 1; }
+  # Из «все клиенты» в «выбранные»: список — все клиенты (свои ноды остаются),
+  # а не то, что лежало в файле. После «никто» или сброса сервера он пуст, и
+  # «alice — напрямую» уводило мимо нод вообще всех.
+  if [[ "$(exits_state_get mode)" != peers ]]; then
+    _exits_seed_peers all
+    exits_state_set mode peers
+  fi
+  case "$2" in
+    off) peers_del "$EXITS_PEERS" "$ip" ;;
+    shared) peers_add "$EXITS_PEERS" "$ip" ;;
+    *) [[ -f "$EXITS_DIR/awg-exit-$2.conf" ]] || { err "Ноды $2 нет"; return 1; }
+       peers_add "$EXITS_PEERS" "$ip" "$ip|$2" ;;
+  esac
+  exits_reapply
+  ok "$1: ${2/shared/общий выход}"
+}
+
+# Выход новых клиентов в режиме «выбранные»: off — напрямую (как раньше),
+# shared — сразу на общий выход, без поиска клиента в списке. В режиме «все»
+# новые и так идут через ноды.
+exits_new_get() { [[ "$(exits_state_get new)" == shared ]] && echo shared || echo off; }
+
+exits_new() {  # off|shared
+  case "${1:-}" in off|shared) ;; *) err "Новые клиенты: off | shared"; return 1 ;; esac
+  exits_state_set new "$1"
+  ok "Новые клиенты: $([[ "$1" == shared ]] && echo "через общий выход" || echo "напрямую")"
+}
+
+# Новый клиент (client_add): «выбранные» и new=shared — в список и сразу правило
+# на общий выход, без перезапуска маршрутов (пачка из 200 клиентов — не 200
+# перезапусков). Правило — только когда маршруты ведут клиентов: есть живая нода
+# или «блокировать». Нет и «напрямую» — правил нет ни у кого; поднимется нода —
+# сторож соберёт их по списку, этого клиента тоже.
+exits_new_client() {  # ip
+  local ip="$1"
+  valid_ip "$ip" || return 0
+  [[ "$(exits_state_get mode)" == peers && "$(exits_new_get)" == shared ]] || return 0
+  peers_add "$EXITS_PEERS" "$ip"
+  exits_is_up || return 0
+  [[ -n "$(exits_live_nodes)" || "$(rt_fail_mode exits)" == block ]] || return 0
+  ip rule show 2>/dev/null | grep -qE "from ${ip//./\\.} lookup " && return 0
+  ip rule add from "$ip" lookup "$EXITS_TABLE" priority "$EXITS_TABLE" 2>/dev/null || true
+  return 0
+}
+
+# exits_mode all|peers — кого вести через ноды, не включая и не выключая их
+exits_mode() {
+  [[ "${1:-}" == all || "${1:-}" == peers ]] || { err "Режим: all | peers"; return 1; }
+  if [[ "$1" == peers ]]; then _exits_seed_peers; fi
+  exits_state_set mode "$1"
+  exits_reapply
+  if [[ "$1" == all ]]; then ok "Через exit-ноды — все клиенты"
+  else ok "Через exit-ноды — выбранные: $(grep -c . "$EXITS_PEERS" || true)"; fi
+}
+
+exits_toggle() {
+  local c
+  if exits_is_up; then exits_down; return; fi
+  echo -e "  ${C}1)${N} Все клиенты"
+  echo -e "  ${C}2)${N} Выборочно"
+  read_choice c "${C}  Кого вести через exit-ноды [1-2] (Enter = 1): ${N}" 1 2 1
+  if [[ "$c" == 1 ]]; then exits_up all; else exits_up peers; fi
+}
+
+# ── Клиенты ───────────────────────────────────────────────
+_exits_peer_node() { grep -E "^${1//./\\.}\|" "$EXITS_PEERS" 2>/dev/null | head -1 | cut -d'|' -f2; }
+
+_exits_assign() {  # ip имя
+  local nodes=() i c cur
+  mapfile -t nodes < <(exits_nodes)
+  (( ${#nodes[@]} > 1 )) || { info "Нода одна — назначать нечего"; return 0; }
+  cur=$(_exits_peer_node "$1")
+  echo -e "  Клиент ${W}$2${N}: ${cur:+нода $cur}${cur:-общий выход}"
+  for i in "${!nodes[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${nodes[$i]}"; done
+  echo -e "  ${C}$(( ${#nodes[@]} + 1 )))${N} общий выход"
+  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 $(( ${#nodes[@]} + 1 )) 0
+  (( c )) || return 0
+  if (( c > ${#nodes[@]} )); then peers_add "$EXITS_PEERS" "$1"
+  else peers_add "$EXITS_PEERS" "$1" "$1|${nodes[$((c - 1))]}"; fi
+}
+
+exits_peers_menu() {
+  local rows=() i c name ip node sel
+  # Выбор клиентов имеет смысл только в режиме «выборочно»
+  if [[ "$(exits_state_get mode)" != peers ]]; then
+    info "Сейчас через exit-ноды идут все клиенты — переключаю на выборочный режим"
+    _exits_seed_peers all
+    exits_state_set mode peers
+    exits_reapply
+  fi
+  while true; do
+    peers_sync "$EXITS_PEERS"
+    mapfile -t rows < <(clients_name_ip)
+    (( ${#rows[@]} )) || { warn "Клиентов нет"; return 0; }
+    echo ""
+    hdr "Клиенты через exit-ноды"
+    for i in "${!rows[@]}"; do
+      name="${rows[$i]%%|*}"; ip="${rows[$i]#*|}"
+      if peers_has "$EXITS_PEERS" "$ip"; then
+        node=$(_exits_peer_node "$ip")
+        echo -e "  ${G}$((i + 1)))${N} $name ${D}$ip${N}  ${C}${node:+нода $node}${node:-общий выход}${N}"
+      else
+        echo -e "  ${D}$((i + 1))) $name $ip  напрямую${N}"
+      fi
+    done
+    echo -e "  ${C}e)${N} Назначить ноду"
+    echo -e "  ${C}a)${N} Все через exit-ноды"
+    echo -e "  ${C}n)${N} Все напрямую"
+    echo -e "  ${C}w)${N} Новые клиенты: ${W}$([[ "$(exits_new_get)" == shared ]] && echo "через общий выход" || echo "напрямую")${N} ${D}— переключить${N}"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Номер — вкл/выкл: ${N}" 0 "${#rows[@]}" 0 "e|a|n|w"
+    case "$c" in
+      0) return 0 ;;
+      w) exits_new "$([[ "$(exits_new_get)" == shared ]] && echo off || echo shared)"; continue ;;
+      a) peers_all "$EXITS_PEERS" ;;          # свои ноды клиентов остаются
+      n) : > "$EXITS_PEERS" ;;
+      e) read_choice sel "${C}  Номер клиента: ${N}" 1 "${#rows[@]}"
+         _exits_assign "${rows[$((sel - 1))]#*|}" "${rows[$((sel - 1))]%%|*}" ;;
+      *) ip="${rows[$((c - 1))]#*|}"
+         if peers_has "$EXITS_PEERS" "$ip"; then peers_del "$EXITS_PEERS" "$ip"; else peers_add "$EXITS_PEERS" "$ip"; fi ;;
+    esac
+    exits_reapply
+  done
+}
+
+exits_status() {
+  local mode bal n now
+  n=$(exits_nodes | grep -c . || true)
+  echo -e "  Ноды      : ${W}$n${N} (поднято $(exits_up_nodes | grep -c . || true))"
+  if exits_is_up; then
+    mode=$(exits_state_get mode); bal=$(exits_state_get balancer)
+    echo -e "  Маршруты  : ${G}● включены${N} — $([[ "$mode" == peers ]] && echo "выборочно, $(n=$(grep -c . "$EXITS_PEERS" 2>/dev/null); echo "${n:-0}") кл." || echo "все клиенты")"
+    [[ "$mode" == peers ]] && echo -e "  Новые     : $([[ "$(exits_new_get)" == shared ]] && echo "через общий выход" || echo "напрямую")"
+    if [[ "$bal" == ecmp ]]; then echo -e "  Балансир  : ECMP"
+    else echo -e "  Балансир  : одна нода, по порядку: $(exits_order | paste -sd' ' | sed 's/ / → /g')"; fi
+    now=$(exits_shared_now)
+    if [[ -n "$now" ]]; then echo -e "  Общий выход: ${G}${now//+/ + }${N}"
+    else echo -e "  Общий выход: ${R}живых нод нет${N} — клиенты $([[ "$(rt_fail_mode exits)" == block ]] && echo "удержаны («блокировать»)" || echo "идут напрямую")"; fi
+    if unit_active "$EXITS_HEALTH_TIMER"; then echo -e "  Сторож    : ${G}●${N} проверка раз в 30 с — упавшая нода выпадает, вернувшаяся возвращается"
+    else echo -e "  Сторож    : ${Y}○ не запущен${N} — автопереключения нет"; fi
+  elif unit_enabled "$EXITS_UNIT"; then
+    echo -e "  Маршруты  : ${R}▲ служба не запущена${N} — journalctl -u $EXITS_UNIT"
+  else
+    echo -e "  Маршруты  : ${D}○ выключены${N}"
+  fi
+}
+
+do_exits_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "AWG exit-ноды"
+    exits_status
+    echo ""
+    echo -e "  ${C}1)${N} Добавить ноду"
+    echo -e "  ${C}2)${N} Список и проверка"
+    echo -e "  ${C}3)${N} Удалить ноду"
+    echo -e "  ${C}4)${N} Вкл/выкл маршруты"
+    echo -e "  ${C}5)${N} Балансировка"
+    echo -e "  ${C}6)${N} Клиенты"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    case "$c" in
+      1) exits_add || true ;;
+      2) exits_list ;;
+      3) exits_delete || true ;;
+      4) exits_toggle || true ;;
+      5) exits_balancer_menu || true ;;
+      6) exits_peers_menu; continue ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
 }
 
 # ═════ wgobf ═════
@@ -10109,2366 +12399,209 @@ wgobf_cli() {
   esac
 }
 
-# ═════ cascade ═════
-# Каскад портов: этот сервер принимает клиентов на порт и прозрачно
-# пробрасывает трафик на другой сервер (AmneziaWG, VLESS, любой L4).
-# Клиент видит IP этого сервера.
+# ═════ cert ═════
+# HTTPS-сертификат сервера — Let's Encrypt через acme.sh: на IP (профиль
+# shortlived, ~6 дней, продление каждые 3 дня) или на домен (90 дней).
 #
-# Правила: /etc/awg-cascade/rules.conf, строка «proto|вход|цель|выход|комментарий».
-# Все правила iptables помечены «awg-cascade:<proto>-<вход>» — сброс трогает
-# только их. DNAT ловит только пакеты на адреса самого сервера: без этого
-# правило «udp 443» перехватывало бы QUIC всех клиентов AWG к любым сайтам.
+# Нужен Mini App бота: Telegram открывает её только по HTTPS с настоящим
+# сертификатом. Владение адресом проверяется по http-01: на время выпуска и
+# продления acme.sh сам слушает 80-й порт (standalone), поэтому порт должен
+# быть свободен и открыт снаружи. Для IP другого способа нет — DNS-проверка
+# у Let's Encrypt только для доменов.
+#
+# Файлы для потребителей — $CERT_FULL и $CERT_KEY: acme.sh кладёт туда
+# сертификат при выпуске и после каждого продления (таймер $CERT_TIMER).
+#
+# Порт 80 занят (Caddy, nginx…) — два выхода. Готовый сертификат сервера:
+# его уже выпустила та программа, $CERT_FULL и $CERT_KEY становятся ссылками
+# на её файлы, а продлевает она сама (kind=external). Или выпуск с паузой:
+# acme.sh останавливает занявшую порт службу на секунды выпуска и каждого
+# продления (хуки он запоминает сам).
 
-cascade_tag() { echo "${CASCADE_TAG}:$1-$2"; }
+cert_installed() { [[ -s "$CERT_FULL" && -s "$CERT_KEY" ]]; }
+cert_get() { sed -n "s/^$1=//p" "$CERT_STATE" 2>/dev/null | head -1; }
 
-cascade_rules() {  # строки правил без комментариев и мусора
-  [[ -f "$CASCADE_RULES" ]] || return 0
-  grep -E '^(udp|tcp)\|[0-9]+\|[0-9.]+\|[0-9]+\|' "$CASCADE_RULES" || true
+# Срок действия (unixtime) или пусто.
+cert_expires() {
+  local end
+  end=$(openssl x509 -enddate -noout -in "$CERT_FULL" 2>/dev/null) || return 0
+  date -d "${end#notAfter=}" +%s 2>/dev/null || true
 }
 
-cascade_count() { cascade_rules | grep -c . || true; }
-
-cascade_state_line() {
-  local n
-  n=$(cascade_count)
-  if (( n )); then echo -e "${G}● правил: $n${N}"; else echo -e "${D}○ правил нет${N}"; fi
+# Кто слушает TCP 80 — пусто, если никто.
+cert_port80_holder() {
+  ss -ltnpH 'sport = :80' 2>/dev/null | grep -oE 'users:\(\("[^"]+' | head -1 | sed 's/.*"//' || true
 }
 
-# ── Правила iptables (и для служебного скрипта) ───────────
-cascade_log() { printf '[%s] %s\n' "$(date '+%F %T')" "$*" >> "$CASCADE_LOG" 2>/dev/null || true; }
-
-cascade_unapply() {  # proto вход
-  local t tag
-  tag=$(cascade_tag "$1" "$2")
-  for t in nat filter; do ipt_del_grep "$t" "--comment \"?${tag}\"?( |$)"; done
+# Служба systemd, которая держит TCP 80, — её можно останавливать на время выпуска.
+cert_port80_unit() {
+  local pid unit
+  pid=$(ss -ltnpH 'sport = :80' 2>/dev/null | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2)
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 0
+  unit=$(grep -oE '[A-Za-z0-9@._-]+\.service' "/proc/$pid/cgroup" 2>/dev/null | tail -1)
+  [[ "$unit" =~ ^[A-Za-z0-9@._-]+\.service$ ]] && echo "$unit"
+  return 0
 }
 
-cascade_apply() {  # proto вход цель выход
-  local p="$1" in="$2" dst="$3" out="$4" tag
-  tag=$(cascade_tag "$p" "$in")
-  cascade_unapply "$p" "$in"
-  iptables -t nat -A PREROUTING -p "$p" --dport "$in" -m addrtype --dst-type LOCAL \
-    -j DNAT --to-destination "$dst:$out" -m comment --comment "$tag" || return 1
-  iptables -t nat -A POSTROUTING -p "$p" -d "$dst" --dport "$out" -j MASQUERADE -m comment --comment "$tag" || return 1
-  # Туда и обратно: политика FORWARD бывает DROP (Docker, UFW) — правила
-  # не должны зависеть от неё.
-  iptables -I FORWARD 1 -p "$p" -d "$dst" --dport "$out" -j ACCEPT -m comment --comment "$tag" || return 1
-  iptables -I FORWARD 1 -p "$p" -s "$dst" --sport "$out" -j ACCEPT -m comment --comment "$tag" || return 1
+# Готовые сертификаты сервера: «имя<TAB>источник<TAB>сертификат<TAB>ключ<TAB>до».
+cert_find() {
+  py cert-find "$(public_ip_cached)" "${CERT_FIND_ROOT:-/}" "$ACME_HOME" "$CERT_DIR"
 }
 
-# Точка входа awg-cascade.service.
-cascade_apply_all() {
-  local p in dst out rest ok=0 bad=0
-  [[ -f "$CASCADE_RULES" ]] || exit 0
-  sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
-  while IFS='|' read -r p in dst out rest; do
-    [[ "$p" == udp || "$p" == tcp ]] && [[ -n "$in" && -n "$dst" && -n "$out" ]] || continue
-    if cascade_apply "$p" "$in" "$dst" "$out"; then ok=$((ok + 1))
-    else bad=$((bad + 1)); cascade_log "ERROR: $p $in -> $dst:$out не применилось"; fi
-  done < "$CASCADE_RULES"
-  cascade_log "применено: $ok, ошибок: $bad"
+# cert_use СЕРТИФИКАТ — взять готовый: только из найденных, не любой путь.
+cert_use() {
+  local want="$1" name src crt key exp old
+  while IFS=$'\t' read -r name src crt key exp; do
+    [[ "$crt" == "$want" ]] && break
+    crt=""
+  done < <(cert_find)
+  [[ -n "$crt" ]] || { err "Такого готового сертификата на сервере нет"; return 1; }
+  old=$(cert_get name)
+  if [[ "$(cert_get kind)" =~ ^(ip|domain)$ && -n "$old" && -x "$ACME_DIR/acme.sh" ]]; then
+    acme --remove -d "$old" --ecc &>/dev/null
+  fi
+  remove_unit "$CERT_TIMER" "$CERT_SERVICE"
+  ufw_delete_matching "$CERT_TAG"
+  mkdir -p "$CERT_DIR" && chmod 700 "$CERT_DIR"
+  ln -sfn "$crt" "$CERT_FULL" && ln -sfn "$key" "$CERT_KEY" || { err "Не удалось сослаться на $crt"; return 1; }
+  printf 'kind=external\nname=%s\nsource=%s\n' "$name" "$src" | write_file "$CERT_STATE" 600
+  log_info "сертификат: готовый $src $name"
+  ok "Сертификат $src на $name до $(date -d "@$exp" '+%d.%m.%Y'), продлевает $src"
 }
 
-cascade_flush_rules() {
-  local t
-  for t in nat filter; do ipt_del_grep "$t" "--comment \"?${CASCADE_TAG}:"; done
+acme() { "$ACME_DIR/acme.sh" --home "$ACME_HOME" --config-home "$ACME_HOME" "$@"; }
+
+# acme.sh — последний тег с GitHub (или зеркал), без установки в систему:
+# скрипт запускается из своего каталога, всё состояние — в $ACME_HOME.
+acme_install() {
+  [[ -x "$ACME_DIR/acme.sh" ]] && return 0
+  local tag ref tmp
+  mktmp tmp -d || return 1
+  tag=$(gh_latest_tag acmesh-official/acme.sh || true)
+  ref=${tag:+tags/$tag}
+  gh_fetch "https://github.com/acmesh-official/acme.sh/archive/refs/${ref:-heads/master}.tar.gz" "$tmp/a.tgz" 100000 any \
+    || { err "acme.sh не скачался ни напрямую, ни через зеркала"; return 1; }
+  [[ "$(head -c2 "$tmp/a.tgz" | od -An -tx1 | tr -d ' \n')" == 1f8b ]] \
+    || { err "Вместо архива acme.sh пришло что-то другое"; return 1; }
+  mkdir -p "$ACME_DIR" "$ACME_HOME" && chmod 700 "$ACME_HOME"
+  tar -xzf "$tmp/a.tgz" -C "$ACME_DIR" --strip-components=1 || { err "Архив acme.sh не распаковался"; return 1; }
+  chmod 755 "$ACME_DIR/acme.sh"
+  # standalone-режиму нужен socat или python3; socat надёжнее
+  command -v socat &>/dev/null || apt_install socat || true
+  ok "acme.sh ${tag:-master}"
 }
 
-_cascade_persist() {
-  emit_script "$CASCADE_SCRIPT" 'cascade_apply_all' CASCADE_TAG CASCADE_RULES CASCADE_LOG \
-    ipt_del_grep cascade_tag cascade_log cascade_unapply cascade_apply cascade_apply_all || return 1
-  write_unit awg-cascade.service <<EOF
+cert_timer_install() {
+  write_unit "$CERT_SERVICE" <<UNIT
 [Unit]
-Description=AWG Toolza — каскад портов
+Description=AWG Toolza — продление HTTPS-сертификата (acme.sh)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
-ExecStart=$CASCADE_SCRIPT
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl enable awg-cascade.service &>/dev/null
-}
-
-# UFW-правила прежних версий: порт, route allow и политика FORWARD.
-_cascade_ufw_legacy_cleanup() {
-  command -v ufw &>/dev/null || return 0
-  ufw_delete_matching "${CASCADE_TAG}:"
-}
-
-# ── Меню ──────────────────────────────────────────────────
-_cascade_port_conflict() {  # proto порт → причина в stdout
-  local p="$1" port="$2"
-  grep -qE "^${p}\|${port}\|" "$CASCADE_RULES" 2>/dev/null && { echo "уже есть правило ${p^^} $port"; return 0; }
-  if [[ "$p" == udp ]]; then
-    [[ "$(conf_iface_get ListenPort 2>/dev/null)" == "$port" ]] && { echo "это порт AmneziaWG"; return 0; }
-    wgobf_owns_port "$port" && { echo "порт занят WG + обфускатором"; return 0; }
-  fi
-  ss -Hln"${p:0:1}" "sport = :$port" 2>/dev/null | grep -q . && { echo "порт слушает локальный сервис — DNAT отнимет его"; return 0; }
-  return 1
-}
-
-cascade_add() {
-  local mode="$1" p protos in out dst comment
-  echo -e "  ${D}Клиент подключается к этому серверу, трафик уходит на конечный.${N}"
-  echo -e "  ${C}1)${N} UDP"
-  echo -e "  ${C}2)${N} TCP"
-  echo -e "  ${C}3)${N} UDP + TCP"
-  read_choice p "${C}  Протокол [1-3] (Enter = 1): ${N}" 1 3 1
-  case "$p" in 1) protos=udp ;; 2) protos=tcp ;; 3) protos=both ;; esac
-  while true; do
-    read_line dst "${C}  IP конечного сервера: ${N}"
-    dst="${dst// /}"; [[ -z "$dst" ]] && return 0
-    valid_ip "$dst" && ! ip_is_private "$dst" && break
-    err "Нужен публичный IPv4, например 5.6.7.8"
-  done
-  while true; do
-    read_line in "${C}  Порт на этом сервере: ${N}"
-    valid_port "${in// /}" && { in="${in// /}"; break; }
-    err "Порт 1-65535"
-  done
-  out="$in"
-  if [[ "$mode" == custom ]]; then
-    while true; do
-      read_line out "${C}  Порт конечного сервера: ${N}"
-      valid_port "${out// /}" && { out="${out// /}"; break; }
-      err "Порт 1-65535"
-    done
-  fi
-  read_line comment "${C}  Комментарий (Enter — без него): ${N}"
-  cascade_rule_add "$protos" "$in" "$dst" "$out" "$comment"
-}
-
-# cascade_rule_add udp|tcp|both ВХОД ЦЕЛЬ ВЫХОД [комментарий]
-# Порты и адрес цели правила; причина отказа — в stdout. Общая для
-# добавления и для правил из бэкапа: те раньше проверялись только по формату
-# и могли увести порт сервера во внутреннюю сеть.
-_cascade_rule_invalid() {  # вход цель выход
-  valid_port "$1" && valid_port "$3" || { echo "Порт 1-65535"; return 0; }
-  valid_ip "$2" && ! ip_is_private "$2" || { echo "Нужен публичный IPv4, например 5.6.7.8"; return 0; }
-  return 1
-}
-
-cascade_rule_add() {
-  local protos=() proto in="$2" dst="$3" out="$4" comment="${5//[|$'\n\r']/ }" why added=0
-  case "$1" in udp|tcp) protos=("$1") ;; both) protos=(udp tcp) ;; *) err "Протокол: udp | tcp | both"; return 1 ;; esac
-  if why=$(_cascade_rule_invalid "$in" "$dst" "$out"); then err "$why"; return 1; fi
-  ip_forward_enable
-  mkdir -p "$CASCADE_DIR"
-  for proto in "${protos[@]}"; do
-    if why=$(_cascade_port_conflict "$proto" "$in"); then err "${proto^^} $in: $why"; continue; fi
-    if cascade_apply "$proto" "$in" "$dst" "$out"; then
-      echo "$proto|$in|$dst|$out|$comment" >> "$CASCADE_RULES"
-      cascade_log "добавлено: $proto $in -> $dst:$out"
-      ok "${proto^^} $in → $dst:$out"
-      added=$((added + 1))
-    else
-      cascade_unapply "$proto" "$in"
-      err "iptables не принял правило ${proto^^} $in"
-    fi
-  done
-  (( added )) || return 1
-  _cascade_persist
-  info "На клиенте Endpoint: ${W}$(public_ip_cached):$in${N}"
-  info "Если на целевом сервере Тулза — добавь там этот адрес в «Сервер → Точки входа»: конфиги и QR клиентов будут с ним"
-}
-
-cascade_list() {
-  local rows=() i p in dst out cm mark
-  mapfile -t rows < <(cascade_rules)
-  (( ${#rows[@]} )) || { info "Правил нет"; return 1; }
-  printf "  ${D}%-3s %-4s %-6s %-16s %-6s %s${N}\n" "#" "" "ВХОД" "ЦЕЛЬ" "ВЫХОД" "КОММЕНТАРИЙ"
-  for i in "${!rows[@]}"; do
-    IFS='|' read -r p in dst out cm <<< "${rows[$i]}"
-    if grep -qE -- "$(cascade_tag "$p" "$in")\"?( |$)" <<< "$(iptables-save -t nat 2>/dev/null)"; then mark="${G}●${N}"; else mark="${R}○${N}"; fi
-    printf "  %-3s %b %-4s %-6s %-16s %-6s %s\n" "$((i + 1)))" "$mark" "${p^^}" "$in" "$dst" "$out" "${cm:-—}"
-  done
-  echo -e "  ${D}● применено, ○ записано, но в iptables нет (Переприменить правила)${N}"
-}
-
-cascade_delete() {
-  local rows=() c p in
-  cascade_list || return 0
-  mapfile -t rows < <(cascade_rules)
-  read_choice c "${C}  Номер для удаления (0 — отмена): ${N}" 0 "${#rows[@]}" 0
-  (( c == 0 )) && return 0
-  IFS='|' read -r p in _ <<< "${rows[$((c - 1))]}"
-  cascade_rule_del "$p" "$in"
-}
-
-cascade_rule_del() {  # proto вход
-  local p="$1" in="$2" dst out
-  # Аргументы приходят и из API: без проверки «.» и «[0-9]+» стали бы регуляркой
-  # и вычистили бы все правила из файла, оставив их в iptables.
-  [[ "$p" =~ ^(udp|tcp)$ ]] && valid_port "$in" || { err "Правило: udp|tcp ПОРТ"; return 1; }
-  IFS='|' read -r _ _ dst out _ < <(grep -E "^${p}\|${in}\|" "$CASCADE_RULES" 2>/dev/null)
-  [[ -n "$dst" ]] || { err "Правила ${p^^} $in нет"; return 1; }
-  cascade_unapply "$p" "$in"
-  grep -vE "^${p}\|${in}\|" "$CASCADE_RULES" > "$CASCADE_RULES.tmp" || true
-  mv -f "$CASCADE_RULES.tmp" "$CASCADE_RULES"
-  cascade_log "удалено: $p $in -> $dst:$out"
-  ok "Удалено: ${p^^} $in → $dst:$out"
-}
-
-cascade_reapply() {
-  cascade_flush_rules
-  (( $(cascade_count) )) || { info "Правил нет"; return 0; }
-  _cascade_persist
-  systemctl restart awg-cascade.service && ok "Правила переприменены" \
-    || err "Не применилось: journalctl -u awg-cascade; лог $CASCADE_LOG"
-}
-
-cascade_flush() {
-  (( $(cascade_count) )) || { info "Каскад пуст"; return 0; }
-  read_confirm "${R}  Удалить все правила каскада? (введи yes): ${N}" || return 0
-  cascade_clear
-}
-
-cascade_clear() {
-  cascade_flush_rules
-  _cascade_ufw_legacy_cleanup
-  : > "$CASCADE_RULES"
-  cascade_log "все правила удалены"
-  ok "Все правила каскада удалены"
-}
-
-# $1 = quiet — без вопроса (из полного удаления).
-cascade_uninstall() {
-  if [[ "${1:-}" != quiet ]]; then
-    read_confirm "${R}  Удалить каскад полностью (правила, служба)? (введи yes): ${N}" || return 0
-  fi
-  remove_unit awg-cascade.service
-  rm -f "$CASCADE_SCRIPT"
-  cascade_flush_rules
-  _cascade_ufw_legacy_cleanup
-  # Прежние версии меняли политику FORWARD в UFW. Если AWG-сервера нет,
-  # вернуть её было бы некому — возвращаем здесь.
-  if [[ -f "$CASCADE_UFW_BACKUP" ]] && ! server_exists; then
-    cp -a "$CASCADE_UFW_BACKUP" "$UFW_DEFAULTS"
-    ufw_active && ufw reload &>/dev/null
-  fi
-  rm -rf "$CASCADE_DIR"
-  [[ "${1:-}" == quiet ]] || ok "Каскад удалён"
-}
-
-cascade_diagnose() {
-  local p in dst out seen=" "
-  hdr "Диагностика каскада"
-  echo "  Аплинк      : $(uplink_iface || echo '?')"
-  echo "  IP сервера  : $(public_ip_cached)"
-  echo "  ip_forward  : $(sysctl -n net.ipv4.ip_forward 2>/dev/null)"
-  echo "  Служба      : $(systemctl is-enabled awg-cascade.service 2>/dev/null || echo нет)"
-  echo "  Правил      : $(cascade_count)"
-  echo ""
-  echo "── iptables ──"
-  { iptables-save -t nat; iptables-save -t filter; } 2>/dev/null | grep -F "${CASCADE_TAG}:" | sed 's/^/  /' || echo "  (нет)"
-  echo ""
-  echo "── Доступность целей (TCP-порт или ping) ──"
-  while IFS='|' read -r p in dst out _; do
-    [[ "$seen" == *" $dst:$out "* ]] && continue
-    seen+="$dst:$out "
-    if [[ "$p" == tcp ]] && timeout 4 bash -c "exec 3<>/dev/tcp/$dst/$out" 2>/dev/null; then
-      echo -e "  ${G}●${N} $dst:$out — TCP отвечает"
-    elif ping -c1 -W2 "$dst" &>/dev/null; then
-      echo -e "  ${G}●${N} $dst — ping есть ${D}(UDP-порт так не проверить)${N}"
-    else
-      echo -e "  ${Y}▲${N} $dst — не отвечает ${D}(ICMP может быть закрыт)${N}"
-    fi
-  done < <(cascade_rules)
-  echo ""
-  echo "── Журнал ($CASCADE_LOG) ──"
-  tail -n 15 "$CASCADE_LOG" 2>/dev/null | sed 's/^/  /' || echo "  (пусто)"
-}
-
-cascade_export() {
-  local f
-  f="/root/cascade-debug-$(date +%Y%m%d-%H%M%S).txt"
-  { cascade_diagnose; echo; echo "── ip route ──"; ip route; echo; iptables --version; } 2>&1 \
-    | sed 's/\x1b\[[0-9;]*m//g' | write_file "$f" 600
-  ok "Отчёт: $f"
-}
-
-do_cascade_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "Каскад портов"
-    echo -e "  Правил: ${W}$(cascade_count)${N}   Служба: $(unit_enabled awg-cascade.service && echo -e "${G}● автозапуск${N}" || echo -e "${D}○ нет${N}")"
-    echo ""
-    echo -e "  ${C}1)${N} Добавить (один порт)"
-    echo -e "  ${C}2)${N} Добавить (разные порты)"
-    echo -e "  ${C}3)${N} Список"
-    echo -e "  ${C}4)${N} Удалить правило"
-    echo -e "  ${C}5)${N} Переприменить правила"
-    echo -e "  ${C}6)${N} Диагностика"
-    echo -e "  ${C}7)${N} Отчёт в файл"
-    echo -e "  ${Y}8)${N} Удалить все правила"
-    echo -e "  ${R}d)${N} Удалить каскад полностью"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d"
-    case "$c" in
-      1) cascade_add same || true ;;
-      2) cascade_add custom || true ;;
-      3) cascade_list || true ;;
-      4) cascade_delete || true ;;
-      5) cascade_reapply || true ;;
-      6) cascade_diagnose ;;
-      7) cascade_export ;;
-      8) cascade_flush || true ;;
-      d) cascade_uninstall || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# ═════ xray ═════
-# Xray: клиенты AWG выходят через VLESS/VMess/Hysteria2-сервер.
-#
-# Интерфейс xray0 поднимает сам Xray (inbound tun), а если сборка его не
-# умеет — tun2socks поверх SOCKS-входа Xray на 127.0.0.1:10808. Дальше
-# маршрутизация одна: клиенты из peers.list → таблица 201 → xray0.
-#
-# Клиенту можно назначить свой выход: строка «IP|выход» в peers.list, в
-# конфиге Xray — правило по адресу клиента (source) перед общим. Адрес
-# клиента виден только inbound tun самого Xray — поэтому перед xray0 в этом
-# режиме нет NAT; через tun2socks все соединения приходят с 127.0.0.1.
-#
-# Три постоянных юнита, чтобы туннель переживал перезагрузку:
-#   awg-xray.service          — сам Xray;
-#   awg-xray-tun.service      — tun2socks (только если нет inbound tun);
-#   awg-xray-routing.service  — маршруты клиентов; перед ними проверяет, что
-#                               трафик через Xray действительно идёт.
-
-xray_installed() { [[ -x "$XRAY_BIN" && -f "$XRAY_CONF" ]]; }
-# Сбой включённого Xray: down — Xray не запущен (xray0 нет); notraffic — запущен,
-# но служба маршрутов не дождалась трафика через выход (ссылка устарела, сервер
-# выхода лежит) — клиенты Xray не в туннеле. Пока маршруты ждут (при загрузке до
-# минуты) — не сбой. Пусто и 1 — сбоя нет или Xray выключен.
-xray_fail() {
-  [[ -f "$XRAY_STATE" ]] || return 1
-  if ! ip link show "$XRAY_IF" &>/dev/null && ! unit_active "$XRAY_UNIT"; then echo down; return 0; fi
-  systemctl is-failed --quiet "$XRAY_ROUTING_UNIT" 2>/dev/null && { echo notraffic; return 0; }
-  return 1
-}
-xray_state_get() { sed -n "s/^$1=//p" "$XRAY_STATE" 2>/dev/null | head -1; }
-xray_tags()      { [[ -f "$XRAY_CONF" ]] && py xray-tags "$XRAY_CONF" 2>/dev/null; }
-xray_ru_on()     { [[ -f "$XRAY_CONF" ]] && grep -q '"ruleTag": "ru-direct"' "$XRAY_CONF"; }
-
-_xray_asset() {
-  case "$(uname -m)" in
-    x86_64|amd64) echo Xray-linux-64 ;; aarch64|arm64) echo Xray-linux-arm64-v8a ;;
-    armv7l|armv7) echo Xray-linux-arm32-v7a ;; *) echo "" ;;
-  esac
-}
-
-# Текст ошибки Xray по конфигу. 0 — принят.
-# Проверяется копия: формат Xray берёт из расширения (без «.json» отказ
-# «Failed to get format»), а inbound tun при проверке создаёт устройство —
-# у копии оно своё, иначе при работающем Xray «device or resource busy».
-xray_test() {
-  local out copy rc=0
-  # Не mktmp: xray_test зовут и внутри $(...), где ловушка EXIT не убирает файлы
-  copy=$(mktemp --suffix=.json /tmp/awg2.XXXXXX) || return 1
-  if py xray-test-copy "${1:-$XRAY_CONF}" "$copy" 2>/dev/null; then
-    out=$("$XRAY_BIN" run -test -c "$copy" 2>&1) || rc=1
-  else
-    out="конфиг Xray — не JSON"; rc=1
-  fi
-  rm -f "$copy"
-  (( rc )) || return 0
-  printf '%s\n' "$out" | grep -iE 'failed|error|invalid|unknown|not found|JSON' | head -5
-  return 1
-}
-
-# Умеет ли бинарь inbound tun. Апстримный XTLS/Xray-core долго его не имел,
-# поэтому спрашиваем сам бинарь, а не гадаем по версии.
-# Ответ запоминается и в $STATE_DIR/xray_tun до смены бинаря: проба
-# запускает сам Xray, а спрашивают её на каждом экране клиента в боте.
-_XRAY_TUN=""
-xray_tun_supported() {
-  local probe key cache="$STATE_DIR/xray_tun"
-  if [[ -z "$_XRAY_TUN" ]]; then
-    key=$(stat -c '%Y:%s' "$XRAY_BIN" 2>/dev/null || true)
-    if [[ -n "$key" && "$(cut -d' ' -f1 "$cache" 2>/dev/null)" == "$key" ]]; then
-      _XRAY_TUN=$(cut -d' ' -f2 "$cache")
-    else
-      _XRAY_TUN=0
-      mktmp probe .json || return 1
-      py xray-tun-probe "$probe" && xray_test "$probe" >/dev/null && _XRAY_TUN=1
-      [[ -n "$key" ]] && mkdir -p "$STATE_DIR" && echo "$key $_XRAY_TUN" > "$cache" 2>/dev/null
-    fi
-  fi
-  [[ "$_XRAY_TUN" == 1 ]]
-}
-
-# Кто слушает SOCKS-порт Xray: «имя (pid N)» построчно.
-xray_port_owners() {
-  ss -lntpH "sport = :${XRAY_SOCKS##*:}" 2>/dev/null \
-    | sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 (pid \2)/p' | sort -u || true
-}
-
-# ── Установка ─────────────────────────────────────────────
-xray_install() {  # [update] — без вопроса обновить уже установленный
-  local asset base tmp want rc why prev=""
-  if xray_installed; then
-    info "Установлен: $("$XRAY_BIN" version 2>/dev/null | head -1)"
-    [[ "${1:-}" == update ]] || ask_yes "  Обновить до последней версии? [y/N]: " n || return 0
-  fi
-  asset=$(_xray_asset)
-  [[ -n "$asset" ]] || { err "Архитектура $(uname -m) не поддерживается Xray"; return 1; }
-  need_cmds unzip:unzip || return 1
-  mktmp tmp -d || return 1
-  base="https://github.com/XTLS/Xray-core/releases/latest/download"
-  info "Скачиваю Xray ($asset)..."
-  gh_fetch "$base/$asset.zip" "$tmp/x.zip" 1000000 zip || { err "Xray не скачался ни напрямую, ни через зеркала"; return 1; }
-  # .dgst рядом с архивом: строка «SHA2-256= <хеш>»
-  if gh_fetch "$base/$asset.zip.dgst" "$tmp/dgst" 16 any; then
-    want=$(grep -iE 'sha2?-?256' "$tmp/dgst" | grep -oE '[0-9a-fA-F]{64}' | head -1)
-    rc=0; sha256_check "$tmp/x.zip" "$want" || rc=$?
-    (( rc == 1 )) && { err "Контрольная сумма Xray не совпала"; return 1; }
-    (( rc == 0 )) && ok "Контрольная сумма совпала"
-  else
-    warn "Файла с контрольной суммой нет — ставлю без проверки"
-  fi
-  unzip -qo "$tmp/x.zip" xray -d "$tmp" || { err "Архив не распаковался"; return 1; }
-  unzip -qo "$tmp/x.zip" geoip.dat geosite.dat -d "$XRAY_ASSET_DIR" 2>/dev/null || true
-  "$tmp/xray" version &>/dev/null || { err "Скачанный xray не запускается"; return 1; }
-  [[ -x "$XRAY_BIN" ]] && cp -p "$XRAY_BIN" "$tmp/xray.prev" && prev="$tmp/xray.prev"
-  install -m 755 "$tmp/xray" "$XRAY_BIN"
-  ok "Xray: $("$XRAY_BIN" version 2>/dev/null | head -1)"
-  _XRAY_TUN=""
-  mkdir -p "$XRAY_DIR" && chmod 700 "$XRAY_DIR"
-  [[ -f "$XRAY_CONF" ]] || py xray-default "$XRAY_CONF"
-  # Новые версии Xray строже к конфигу — то, что писали прежние версии Тулзы,
-  # приводится к ним заранее
-  py xray-compat "$XRAY_CONF"
-  if xray_is_up; then
-    # Конфиг, который новый Xray не примет, уронил бы работающий туннель:
-    # проверяем до перезапуска и в этом случае возвращаем прежний бинарь
-    if [[ -n "$prev" ]] && ! why=$(xray_test); then
-      err "Новый Xray не принимает конфиг:"
-      sed 's/^/      /' <<< "$why"
-      install -m 755 "$prev" "$XRAY_BIN"
-      _XRAY_TUN=""
-      warn "Вернул прежний Xray: $("$XRAY_BIN" version 2>/dev/null | head -1) — туннель работает на нём"
-      return 1
-    fi
-    info "Перезапускаю туннель на новой версии"
-    xray_restart
-  fi
-}
-
-# ── Выходы (outbounds) ────────────────────────────────────
-xray_add_outbound() {
-  local link
-  xray_installed || { err "Сначала установи Xray"; return 1; }
-  read_line link "${C}  Ссылка (vless:// vmess:// trojan:// ss:// hysteria2://): ${N}"
-  link="${link//[[:space:]]/}"
-  [[ -n "$link" ]] || return 0
-  xray_add_link "$link"
-}
-
-xray_add_link() {  # ссылка
-  local link="$1" ob msgs tag probe why rc=0
-  xray_installed || { err "Сначала установи Xray"; return 1; }
-  mktmp msgs || return 1
-  ob=$(py xray-link "$link" 2>"$msgs") || { err "Ссылка не разобрана: $(tail -1 "$msgs")"; return 1; }
-  grep -q '^NOTE:' "$msgs" && sed -n 's/^NOTE:/  /p' "$msgs"
-  grep -q '^UNSUPPORTED:' "$msgs" && { err "Транспорт $(sed -n 's/^UNSUPPORTED://p' "$msgs") не поддерживается"; return 1; }
-  tag=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["tag"])' "$ob")
-  # Проверяем outbound на самом бинаре до записи: неподдерживаемый протокол
-  # (hysteria2 в апстримном Xray) иначе ломает весь конфиг.
-  mktmp probe .json || return 1
-  py xray-probe "$probe" <<< "$ob"
-  if ! why=$(xray_test "$probe"); then
-    err "Этот Xray не принимает такой выход:"
-    sed 's/^/      /' <<< "$why"
-    [[ "$link" =~ ^(hysteria2|hy2):// ]] && info "Hysteria2 есть в Xray 26 и новее — обнови Xray: Установить / обновить"
-    return 1
-  fi
-  py xray-add "$XRAY_CONF" <<< "$ob" 2>/dev/null || rc=$?
-  (( rc == 3 )) && { err "Выход $tag уже есть"; return 1; }
-  (( rc == 0 )) || { err "Не удалось записать конфиг"; return 1; }
-  ok "Выход $tag добавлен и выбран активным"
-  if xray_is_up; then info "Туннель работает на прежнем выходе — перезапусти его"; fi
-}
-
-_xray_pick_tag() {  # → CHOSEN
-  local tags=() i c
-  mapfile -t tags < <(xray_tags)
-  (( ${#tags[@]} )) || { warn "Выходов нет — добавь выход ссылкой"; return 1; }
-  for i in "${!tags[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${tags[$i]}"; done
-  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 "${#tags[@]}" 0
-  (( c )) || return 1
-  CHOSEN="${tags[$((c - 1))]}"
-}
-
-xray_del_outbound() {
-  xray_installed || { err "Xray не установлен"; return 1; }
-  _xray_pick_tag || return 0
-  xray_del_tag "$CHOSEN"
-}
-
-# Клиенты удалённых выходов (и клиенты обфускатора) — на выход по умолчанию;
-# печатает, сколько их.
-_xray_peers_untag() {  # тег...
-  local f n=0 c
-  for f in "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do
-    [[ -f "$f" ]] || continue
-    c=$(awk -F'|' 'NR == FNR {d[$0] = 1; next} NF > 1 && ($2 in d) {c++} END {print c + 0}' <(printf '%s\n' "$@") "$f")
-    n=$((n + c))
-    awk -F'|' 'NR == FNR {d[$0] = 1; next} NF > 1 && ($2 in d) {print $1; next} {print}' \
-      <(printf '%s\n' "$@") "$f" > "$f.tmp" && mv -f "$f.tmp" "$f"
-  done
-  echo "$n"
-}
-
-xray_del_tag() {  # тег
-  local n
-  xray_tags | grep -qxF "$1" || { err "Выхода $1 нет"; return 1; }
-  py xray-del "$XRAY_CONF" "$1"
-  n=$(_xray_peers_untag "$1")
-  _xray_prepare
-  ok "Выход $1 удалён"
-  [[ "$1" == sub_* ]] && xray_sub_on && info "Это сервер подписки — при её обновлении он вернётся"
-  (( ${n:-0} )) && info "Его клиенты ($n) — теперь на выходе по умолчанию"
-  xray_is_up && xray_restart
-  return 0
-}
-
-# Режим входа Xray: native — свой inbound tun, tun2socks — через SOCKS.
-xray_mode() { if xray_tun_supported; then echo native; else echo tun2socks; fi; }
-
-_xray_prepare() { py xray-prepare "$XRAY_CONF" "$(xray_mode)" "$XRAY_PEERS"; }
-
-# Выход по умолчанию — для клиентов без своего выхода. Балансировщик выключается.
-xray_main_set() {  # тег
-  xray_installed || { err "Xray не установлен"; return 1; }
-  xray_tags | grep -qxF "$1" || { err "Выхода $1 нет"; return 1; }
-  py xray-main "$XRAY_CONF" "$1" || return 1
-  ok "Выход по умолчанию: $1"
-  if xray_is_up; then info "Перезапускаю туннель"; xray_restart; fi
-  return 0
-}
-
-# Выход клиента: тег или default (выход по умолчанию / балансировщик).
-# Клиент заодно включается в Xray.
-xray_client_out() {  # имя тег|default
-  local name="$1" tag="$2" ip old new
-  xray_installed || { err "Xray не установлен"; return 1; }
-  ip=$(clients_name_ip | awk -F'|' -v n="$name" '$1 == n {print $2; exit}')
-  [[ -n "$ip" ]] || { err "Клиента $name нет"; return 1; }
-  if [[ "$tag" != default ]]; then
-    xray_tags | grep -qxF "$tag" || { err "Выхода $tag нет"; return 1; }
-    if ! xray_tun_supported; then
-      err "Свой выход клиенту — только с inbound tun в самом Xray, а эта сборка его не умеет"
-      info "Обнови Xray: Туннели → Xray → Установить / обновить"
-      return 1
-    fi
-  fi
-  peers_sync "$XRAY_PEERS"; peers_seed "$XRAY_PEERS"
-  old=$(grep -E "^${ip//./\\.}(\||$)" "$XRAY_PEERS" | head -1)
-  new="$ip"; [[ "$tag" == default ]] || new="$ip|$tag"
-  peers_add "$XRAY_PEERS" "$ip" "$new"
-  ok "$name → $([[ "$tag" == default ]] && echo "выход по умолчанию" || echo "$tag")"
-  xray_is_up || return 0
-  # Правила по адресу в конфиге Xray меняются, только если выход клиента был
-  # или стал своим; иначе хватает маршрута клиента в xray0
-  if [[ "$old" != "$new" && ( "$old" == *"|"* || "$new" == *"|"* ) ]]; then
-    _xray_prepare
-    info "Перезапускаю туннель"; xray_restart
-  else
-    _tunnel_rules_refresh "$XRAY_PEERS" "$XRAY_IF" "$XRAY_TABLE"
-  fi
-  return 0
-}
-
-# «имя|ip|выход» клиентов Xray со своим выходом.
-xray_client_outs() {
-  local name ip line
-  [[ -f "$XRAY_PEERS" ]] || return 0
-  while IFS='|' read -r name ip; do
-    line=$(grep -E "^${ip//./\\.}\|" "$XRAY_PEERS" | head -1)
-    [[ -n "$line" ]] && echo "$name|$ip|${line#*|}"
-  done < <(clients_name_ip)
-  return 0
-}
-
-xray_main_menu() {
-  local tags=() i c
-  mapfile -t tags < <(xray_tags)
-  (( ${#tags[@]} )) || { warn "Выходов нет — добавь выход ссылкой"; return 0; }
-  echo -e "  Сейчас: ${W}$(py xray-main-get "$XRAY_CONF" | sed 's/^balancer$/балансировщик/')${N}"
-  _xray_pick_tag || return 0
-  xray_main_set "$CHOSEN"
-}
-
-xray_client_menu() {
-  local tags=() i c name cur
-  xray_installed || { err "Xray не установлен"; return 1; }
-  mapfile -t tags < <(xray_tags)
-  (( ${#tags[@]} >= 2 )) || { warn "Свой выход клиенту — когда выходов хотя бы два"; return 0; }
-  _pick_client || return 0
-  name="${CHOSEN%%$'\t'*}"
-  [[ -n "$name" ]] || { warn "У клиента нет имени"; return 0; }
-  cur=$(xray_client_outs | awk -F'|' -v n="$name" '$1 == n {print $3}')
-  echo -e "  Сейчас: ${W}${cur:-выход по умолчанию}${N}"
-  echo -e "  ${C}0)${N} Выход по умолчанию ${D}($(py xray-main-get "$XRAY_CONF" | sed 's/^balancer$/балансировщик/'))${N}"
-  for i in "${!tags[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${tags[$i]}"; done
-  read_choice c "${C}  Выход [0-${#tags[@]}]: ${N}" 0 "${#tags[@]}" 0
-  if (( c == 0 )); then xray_client_out "$name" default; else xray_client_out "$name" "${tags[$((c - 1))]}"; fi
-}
-
-xray_balancer() {  # стратегия
-  py xray-balancer "$XRAY_CONF" "$1" || return 1
-  if [[ "$1" == off ]]; then ok "Балансировщик выключен"; else ok "Балансировщик: $1"; fi
-  xray_is_up && xray_restart
-  return 0
-}
-
-# Observatory (leastPing|leastLoad): URL / интервал / параллельная проверка выходов.
-xray_obs_on() {
-  local b
-  b=$(py xray-balancer-get "$XRAY_CONF" 2>/dev/null) || return 1
-  [[ "$b" == leastPing || "$b" == leastLoad ]]
-}
-
-xray_observatory() {  # url|interval|concurrency значение
-  local field="${1:-}" value="${2:-}"
-  [[ "$field" =~ ^(url|interval|concurrency)$ && -n "$value" ]] \
-    || { err "observatory: url URL | interval 10s|15s|30s|1m|2m | concurrency on|off"; return 1; }
-  xray_installed || { err "Xray не установлен"; return 1; }
-  py xray-observatory-set "$XRAY_CONF" "$field" "$value" >/dev/null || return 1
-  case "$field" in
-    url) ok "URL проверки: $value" ;;
-    interval) ok "Интервал проверки: $value" ;;
-    concurrency) ok "Параллельная проверка: $value" ;;
-  esac
-  xray_is_up && xray_restart
-  return 0
-}
-
-xray_observatory_menu() {
-  local c url interval conc=0 urls ivals line
-  xray_obs_on || { warn "Проверка выходов — только при leastPing или leastLoad"; return 0; }
-  line=$(py xray-observatory-get "$XRAY_CONF" shell 2>/dev/null) || return 1
-  IFS=$'\t' read -r url interval conc <<< "$line"
-  echo -e "  URL проверки: ${W}${url:-?}${N}"
-  echo -e "  Интервал    : ${W}${interval:-?}${N}"
-  echo -e "  Параллельно : ${W}$( (( conc )) && echo вкл || echo выкл)${N}"
-  echo -e "  ${C}1)${N} URL проверки ${D}— Google / Gstatic / Cloudflare / свой${N}"
-  echo -e "  ${C}2)${N} Интервал ${D}— 10s / 15s / 30s / 1m / 2m${N}"
-  echo -e "  ${C}3)${N} Параллельная проверка выходов ${D}— переключить${N}"
-  read_choice c "${C}  Выбор [1-3] (0 — назад): ${N}" 0 3 0
-  case "$c" in
-    1)
-      urls=("https://www.google.com/generate_204" "https://www.gstatic.com/generate_204"
-            "http://cp.cloudflare.com/generate_204")
-      echo -e "  ${C}1)${N} Google ${D}— ${urls[0]}${N}"
-      echo -e "  ${C}2)${N} Gstatic ${D}— ${urls[1]}${N}"
-      echo -e "  ${C}3)${N} Cloudflare ${D}— ${urls[2]}${N}"
-      echo -e "  ${C}4)${N} Свой URL"
-      read_choice c "${C}  URL [1-4] (0 — отмена): ${N}" 0 4 0
-      (( c )) || return 0
-      if (( c == 4 )); then
-        read_line url "${C}  http(s)://… : ${N}"
-        [[ -n "$url" ]] || return 0
-      else
-        url="${urls[$((c - 1))]}"
-      fi
-      xray_observatory url "$url" || true ;;
-    2)
-      ivals=(10s 15s 30s 1m 2m)
-      echo -e "  ${C}1)${N} 10s  ${C}2)${N} 15s  ${C}3)${N} 30s  ${C}4)${N} 1m  ${C}5)${N} 2m"
-      read_choice c "${C}  Интервал [1-5] (0 — отмена): ${N}" 0 5 0
-      (( c )) || return 0
-      xray_observatory interval "${ivals[$((c - 1))]}" || true ;;
-    3)
-      if (( conc )); then xray_observatory concurrency off || true
-      else xray_observatory concurrency on || true; fi ;;
-  esac
-}
-
-xray_balancer_menu() {
-  local c s=(random roundRobin leastPing leastLoad off) n bal max=5
-  n=$(xray_tags | grep -c . || true)
-  (( n >= 2 )) || { warn "Для балансировки нужно минимум 2 выхода"; return 0; }
-  bal=$(py xray-balancer-get "$XRAY_CONF")
-  echo -e "  Сейчас: ${W}$bal${N}"
-  echo -e "  ${C}1)${N} random ${D}— случайный выход${N}"
-  echo -e "  ${C}2)${N} roundRobin ${D}— по очереди${N}"
-  echo -e "  ${C}3)${N} leastPing ${D}— самый быстрый${N}"
-  echo -e "  ${C}4)${N} leastLoad ${D}— наименее загружен${N}"
-  echo -e "  ${C}5)${N} Выключить ${D}— первый выход${N}"
-  if [[ "$bal" == leastPing || "$bal" == leastLoad ]]; then
-    echo -e "  ${C}6)${N} Проверка выходов ${D}— URL / интервал / параллельно${N}"
-    max=6
-  fi
-  read_choice c "${C}  Выбор [1-$max] (0 — отмена): ${N}" 0 "$max" 0
-  (( c )) || return 0
-  if (( c == 6 )); then xray_observatory_menu; return; fi
-  xray_balancer "${s[$((c - 1))]}"
-}
-
-# ── РФ-сайты напрямую ─────────────────────────────────────
-# Базы runetfreedom лежат рядом с xray: ext:geoip_RU.dat / ext:geosite_RU.dat.
-xray_ru_update() {
-  local tmp f want rc bak="" why
-  mktmp tmp -d || return 1
-  for f in geoip geosite; do
-    gh_fetch "$XRAY_RUGEO_URL/$f.dat" "$tmp/$f.dat" 100000 any || { err "Не скачался $f.dat"; return 1; }
-    want=""
-    gh_fetch "$XRAY_RUGEO_URL/$f.dat.sha256sum" "$tmp/$f.sha" 64 any && want=$(awk '{print $1; exit}' "$tmp/$f.sha")
-    rc=0; sha256_check "$tmp/$f.dat" "$want" || rc=$?
-    (( rc == 1 )) && { err "$f.dat: контрольная сумма не совпала"; return 1; }
-  done
-  if [[ -f "$XRAY_ASSET_DIR/geoip_RU.dat" ]]; then
-    bak="$tmp/bak"; mkdir -p "$bak"
-    cp -a "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat "$bak/" 2>/dev/null || true
-  fi
-  install -m 644 "$tmp/geoip.dat" "$XRAY_ASSET_DIR/geoip_RU.dat"
-  install -m 644 "$tmp/geosite.dat" "$XRAY_ASSET_DIR/geosite_RU.dat"
-  if xray_ru_on && ! why=$(xray_test); then
-    err "Xray не принял новые базы: $why"
-    [[ -n "$bak" ]] && cp -a "$bak"/* "$XRAY_ASSET_DIR/" && warn "Возвращены прежние базы"
-    return 1
-  fi
-  ok "РФ-базы обновлены"
-}
-
-_xray_ru_timer() {
-  if [[ "$1" == off ]]; then remove_unit awg-xray-rugeo.timer awg-xray-rugeo.service; return 0; fi
-  write_unit awg-xray-rugeo.service <<EOF
+ExecStart=$ACME_DIR/acme.sh --cron --home $ACME_HOME --config-home $ACME_HOME
+UNIT
+  write_unit "$CERT_TIMER" <<'UNIT'
 [Unit]
-Description=AWG Toolza — обновление РФ-баз Xray
-After=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=$SCRIPT_PATH --xray-ru-update
-EOF
-  write_unit awg-xray-rugeo.timer <<'EOF'
-[Unit]
-Description=AWG Toolza — обновление РФ-баз Xray раз в неделю
+Description=AWG Toolza — таймер продления HTTPS-сертификата
 
 [Timer]
-OnCalendar=weekly
-RandomizedDelaySec=6h
+OnCalendar=*-*-* 04,16:20:00
+RandomizedDelaySec=45min
 Persistent=true
 
 [Install]
 WantedBy=timers.target
-EOF
-  systemctl enable --now awg-xray-rugeo.timer &>/dev/null || warn "Таймер обновления баз не включился"
+UNIT
+  systemctl enable --now "$CERT_TIMER" &>/dev/null || warn "Таймер продления не запустился: systemctl status $CERT_TIMER"
 }
 
-xray_ru_toggle() {
-  xray_installed || { err "Xray не установлен"; return 1; }
-  if xray_ru_on; then xray_ru_set off
-  else
-    echo -e "  ${D}.ru/.su/.рф, сервисы «только из РФ» и РФ-IP пойдут с сервера напрямую —${N}"
-    echo -e "  ${D}нужно, когда сервер в РФ, а Xray ведёт за границу.${N}"
-    xray_ru_set on
-  fi
-}
-
-# РФ-сайты напрямую: on|off. Работающий туннель перезапускается.
-xray_ru_set() {
-  local bak why
-  xray_installed || { err "Xray не установлен"; return 1; }
-  if [[ "$1" == off ]]; then
-    xray_ru_on && { py xray-ru "$XRAY_CONF" off && _xray_ru_timer off; }
-    ok "РФ-сайты идут через туннель"
-  else
-    [[ -f "$XRAY_ASSET_DIR/geoip_RU.dat" && -f "$XRAY_ASSET_DIR/geosite_RU.dat" ]] || xray_ru_update || return 1
-    mktmp bak || return 1
-    cp -a "$XRAY_CONF" "$bak"
-    py xray-ru "$XRAY_CONF" on || return 1
-    if ! why=$(xray_test); then
-      cp -a "$bak" "$XRAY_CONF"
-      err "Xray отверг правила — конфиг возвращён: $why"
+# cert_issue ip [pause] | domain ИМЯ [pause] — pause: если порт 80 занят
+# службой, она останавливается на время выпуска и каждого продления.
+cert_issue() {
+  local kind="${1:-}" name="${2:-}" args=() ip pub holder unit pause="" rc=0 old out n
+  [[ "${*: -1}" == pause ]] && pause=1
+  [[ "$kind" == ip ]] && name=""
+  case "$kind" in
+    ip)
+      name=$(public_ip)
+      valid_ip "$name" && ! ip_is_private "$name" || { err "У сервера нет публичного IPv4 — сертификат на IP не выпустить"; return 1; }
+      # Сертификаты на IP Let's Encrypt выдаёт только с профилем shortlived
+      args=(--cert-profile shortlived --days 3) ;;
+    domain)
+      name="${name,,}"
+      valid_domain "$name" || { err "Нужен домен вида panel.example.com"; return 1; }
+      ip=$(getent ahostsv4 "$name" 2>/dev/null | awk 'NR == 1 {print $1}')
+      pub=$(public_ip)
+      [[ -n "$ip" ]] || { err "Домен $name не резолвится — проверь A-запись"; return 1; }
+      [[ "$ip" == "$pub" ]] || { err "A-запись $name ведёт на $ip, а IP сервера — $pub: Let's Encrypt не проверит владение"; return 1; } ;;
+    *) err "Сертификат: ip | domain ИМЯ"; return 1 ;;
+  esac
+  holder=$(cert_port80_holder)
+  if [[ -n "$holder" ]]; then
+    unit=$(cert_port80_unit)
+    if [[ -n "$pause" && -n "$unit" ]]; then
+      args+=(--pre-hook "systemctl stop $unit" --post-hook "systemctl start $unit")
+      warn "Порт 80 занят $unit — остановлю его на время выпуска (несколько секунд) и так же при каждом продлении"
+    else
+      err "Порт 80 занят ($holder): acme.sh слушает его сам на время выпуска и продления"
+      n=$(cert_find | grep -c . || true)
+      (( n > 0 )) && info "На сервере есть готовые сертификаты ($n) — их можно взять без порта 80"
+      [[ -n "$unit" ]] && info "Или выпуск с паузой $unit: служба останавливается на секунды выпуска и продления"
       return 1
     fi
-    _xray_ru_timer on
-    ok "РФ-сайты идут напрямую, базы обновляются раз в неделю"
   fi
-  if xray_is_up; then info "Перезапускаю туннель"; xray_restart; fi
-  return 0
-}
-
-# ── Подписка ──────────────────────────────────────────────
-# Адрес подписки — секрет (в нём ключ доступа к серверам провайдера): лежит в
-# sub.conf (600), в аргументы команд и журналы не попадает — curl получает
-# его конфигом через stdin, на экранах только сайт. Серверы подписки — выходы
-# с тегами sub_…: обновление заменяет только их, свои выходы (ссылкой) не
-# трогает. Каждый сервер проверяется на самом Xray; конфиг, который Xray не
-# принял, и подписка, через новые серверы которой не пошёл трафик, —
-# откатываются к прежним выходам. Таймер раз в час смотрит срок и идёт через
-# замок API — не мешает правкам из бота и панели.
-XSUB_WHY=""
-_xsub_get() { sed -n "s/^$1=//p" "$XRAY_SUB_CONF" 2>/dev/null | tail -1; }
-# Число из sub.conf (файл мог прийти из чужого бэкапа — в арифметику только цифры)
-_xsub_num() { local v; v=$(_xsub_get "$1"); [[ "$v" =~ ^[0-9]{1,20}$ ]] && echo "$v" || echo 0; }
-
-_xsub_set() {  # КЛЮЧ=ЗНАЧЕНИЕ...
-  local kv keys=()
-  mkdir -p "$XRAY_DIR"
-  for kv in "$@"; do keys+=("${kv%%=*}"); done
-  { grep -vE "^($(IFS='|'; echo "${keys[*]}"))=" "$XRAY_SUB_CONF" 2>/dev/null
-    for kv in "$@"; do printf '%s\n' "${kv//[$'\n\r']/ }"; done; } | write_file "$XRAY_SUB_CONF" 600
-}
-
-_xsub_fail() { XSUB_WHY="$1"; err "$1"; return 1; }
-
-xray_sub_on() { [[ -n "$(_xsub_get URL)" ]]; }
-
-# Сайт подписки для показа — адрес целиком секрет
-xray_sub_site() {  # [адрес]
-  local a="${1:-$(_xsub_get URL)}"
-  a="${a#*://}"; a="${a%%[/?#]*}"; echo "${a##*@}"
-}
-
-# Адрес: https (http — только с подтверждением insecure: его могут подменить
-# по дороге), без пробелов, кавычек и обратной косой — он уходит в конфиг curl
-_xsub_url_ok() {  # адрес 0|1
-  local u="$1" site
-  if (( ${#u} > 2048 )) || [[ -z "$u" || "$u" == *[[:space:]]* || "$u" == *[[:cntrl:]]* || "$u" == *'"'* || "$u" == *'\'* ]]; then
-    _xsub_fail "Адрес подписки: без пробелов и кавычек, не длиннее 2048 знаков"; return 1
-  fi
-  case "$u" in
-    https://*) ;;
-    http://*) [[ "$2" == 1 ]] || { _xsub_fail "Подписка по http: её могут подменить по дороге — нужен https или подтверждение"; return 3; } ;;
-    *) _xsub_fail "Адрес подписки начинается с https://"; return 1 ;;
-  esac
-  site=$(xray_sub_site "$u")
-  [[ -n "${site%%:*}" && "$site" != :* ]] || { _xsub_fail "В адресе подписки нет сайта"; return 1; }
-}
-
-# Скачать подписку в каталог: body и headers. Ответ больше XRAY_SUB_MAX — отказ.
-_xsub_fetch() {  # адрес 0|1 каталог
-  local url="$1" dir="$3" proto='=https' rc size why
-  [[ "$2" == 1 ]] && proto='=https,http'
-  printf 'url = "%s"\n' "$url" \
-    | curl -K - -sS -f -L --max-redirs 3 --proto "$proto" --proto-redir "$proto" --connect-timeout 15 \
-        --max-time 60 -A "$XRAY_SUB_UA" -D "$dir/headers" -o - 2>"$dir/err" \
-    | head -c $((XRAY_SUB_MAX + 1)) > "$dir/body"
-  rc=${PIPESTATUS[1]}
-  size=$(stat -c %s "$dir/body" 2>/dev/null || echo 0)
-  (( size > XRAY_SUB_MAX )) && { _xsub_fail "Подписка больше 2 МБ — это не список серверов"; return 1; }
-  (( rc == 0 )) && return 0
-  why=$(tail -1 "$dir/err" 2>/dev/null | sed 's/^curl: ([0-9]*) //')
-  why="${why//"$url"/$(xray_sub_site "$url")}"
-  case "$rc" in
-    1) why="перенаправление на другой протокол — запрещено" ;;
-    6) why="сайт подписки не найден (DNS)" ;;
-    7) why="сайт подписки недоступен" ;;
-    22) why="сервер подписки ответил ошибкой ${why##*error: }" ;;
-    28) why="сервер подписки не ответил за 60 с" ;;
-    47) why="слишком много перенаправлений" ;;
-  esac
-  _xsub_fail "Подписка не скачалась: ${why:-curl $rc}"
-}
-
-_xsub_count() { python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["items"]))' "$1"; }
-
-# Серверы подписки, которых этот Xray не принимает, — убрать (печатает их имена).
-# Сначала все разом; не принят конфиг — по одному.
-_xsub_probe() {  # parsed.json
-  local probe n i bad=()
-  probe=$(mktemp --suffix=.json /tmp/awg2.XXXXXX) || return 1
-  if py xray-sub-probe "$1" "$probe" && xray_test "$probe" >/dev/null; then rm -f "$probe"; return 0; fi
-  n=$(_xsub_count "$1") || { rm -f "$probe"; return 1; }
-  for ((i = 0; i < n; i++)); do
-    { py xray-sub-probe "$1" "$probe" "$i" && xray_test "$probe" >/dev/null; } || bad+=("$i")
-  done
-  rm -f "$probe"
-  (( ${#bad[@]} )) && py xray-sub-drop "$1" "${bad[@]}"
-  return 0
-}
-
-_xsub_rollback() {  # каталог копий
-  local f
-  cp -a "$1/config.json" "$XRAY_CONF"
-  if [[ -f "$1/sub.list" ]]; then cp -a "$1/sub.list" "$XRAY_SUB_LIST"; else rm -f "$XRAY_SUB_LIST"; fi
-  for f in "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do [[ -f "$1/${f##*/}" ]] && cp -a "$1/${f##*/}" "$f"; done
-  return 0
-}
-
-# Туннель Xray включён (работает или должен работать)
-_xray_enabled() { [[ -f "$XRAY_STATE" ]] || xray_is_up; }
-
-# Скачать, разобрать, проверить и применить подписку; записать её сведения.
-# Работающий туннель перезапускается, только если серверы поменялись.
-_xray_sub_sync() {  # адрес 0|1
-  local d res changed gone=() n bad moved="" why meta=() f
-  XSUB_WHY=""
-  mktmp d -d || return 1
-  _xsub_fetch "$1" "$2" "$d" || return 1
-  if ! py xray-sub-parse "$d/body" "$d/parsed.json" 2>"$d/perr"; then
-    _xsub_fail "Подписка: $(tail -1 "$d/perr")"; return 1
-  fi
-  bad=$(_xsub_probe "$d/parsed.json") || { _xsub_fail "Серверы подписки не проверены"; return 1; }
-  [[ -n "$bad" ]] && warn "Этот Xray не принимает серверы: $(paste -sd, <<< "$bad" | sed 's/,/, /g')"
-  n=$(_xsub_count "$d/parsed.json") || n=0
-  (( n > 0 )) || { _xsub_fail "Ни один сервер подписки не принят этим Xray — обнови Xray (Установить / обновить)"; return 1; }
-  mkdir -p "$d/bak" && cp -a "$XRAY_CONF" "$d/bak/config.json" || return 1
-  for f in "$XRAY_SUB_LIST" "$XRAY_PEERS" "$XRAY_PEERS.wgobf"; do [[ -f "$f" ]] && cp -a "$f" "$d/bak/"; done
-  if ! res=$(py xray-sub-apply "$XRAY_CONF" "$d/parsed.json" "$XRAY_SUB_LIST"); then
-    _xsub_rollback "$d/bak"; _xsub_fail "Конфиг Xray не записан"; return 1
-  fi
-  changed=$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d["changed"])); print("\n".join(d["gone"]))' "$res")
-  mapfile -t gone < <(tail -n +2 <<< "$changed" | grep .)
-  changed=$(head -1 <<< "$changed")
-  (( ${#gone[@]} )) && moved=$(_xray_peers_untag "${gone[@]}")
-  if ! _xray_prepare || ! why=$(xray_test); then
-    _xsub_rollback "$d/bak"
-    _xsub_fail "Xray не принял конфиг с подпиской — оставлены прежние выходы${why:+: $(head -1 <<< "$why")}"; return 1
-  fi
-  if (( changed )) && _xray_enabled; then
-    info "Серверы подписки поменялись — перезапускаю туннель"
-    if ! xray_restart; then
-      _xsub_rollback "$d/bak"; _xray_prepare || true
-      warn "Туннель с новыми серверами не поднялся — возвращаю прежние"
-      xray_up || true
-      _xsub_fail "Туннель с серверами подписки не поднялся (через них не идёт трафик) — оставлены прежние"; return 1
-    fi
-  fi
-  mapfile -t meta < <(py xray-sub-meta "$d/headers")
-  _xsub_set "${meta[@]}" "COUNT=$n" "SKIPPED=$(python3 -I -c 'import json,sys; print(int(json.load(open(sys.argv[1])).get("skipped", 0)))' "$d/parsed.json")" \
-    "UPDATED=$(date +%s)" "CHECKED=$(date +%s)" "ERROR="
-  ok "Подписка: серверов $n$( (( changed )) || echo ", без изменений")"
-  (( ${moved:-0} )) && info "Клиенты ушедших серверов ($moved) — на выходе по умолчанию"
-  return 0
-}
-
-# Задать подписку (сменить адрес): сразу скачивается и применяется; не вышло —
-# прежняя подписка остаётся как была.
-xray_sub_set() {  # адрес [insecure]
-  local url="$1" ins=0 rc=0
-  [[ "${2:-}" == insecure ]] && ins=1
-  xray_installed || { err "Сначала установи Xray"; return 1; }
-  _xsub_url_ok "$url" "$ins" || return $?
-  (( ins )) && warn "Подписка по http: её могут подменить по дороге"
-  _xray_sub_sync "$url" "$ins" || return 1
-  _xsub_set "URL=$url" "INSECURE=$ins"
-  _xray_sub_timer on
-  touch "$XRAY_DIR/.sub-heal" 2>/dev/null || true
-  log_info "xray: подписка $(xray_sub_site "$url")"
-  info "Обновляется сама раз в $(xray_sub_every) ч"
-  return "$rc"
-}
-
-xray_sub_every() {
-  local h; h=$(_xsub_num INTERVAL)
-  (( h >= 1 && h <= 24 )) && echo "$h" || echo "$XRAY_SUB_EVERY"
-}
-
-# Срок: прошёл интервал с удачного обновления; не чаще раза в час (и после неудачи)
-_xsub_due() {
-  local now; now=$(date +%s)
-  (( now - $(_xsub_num CHECKED) >= 3300 )) || return 1
-  (( now - $(_xsub_num UPDATED) >= $(xray_sub_every) * 3600 - 300 ))
-}
-
-xray_sub_update() {  # [auto] — auto: только если подошёл срок (таймер)
-  local url ins
-  xray_installed || { err "Xray не установлен"; return 1; }
-  if ! xray_sub_on; then [[ "${1:-}" == auto ]] && return 0; err "Подписка не задана"; return 1; fi
-  if [[ "${1:-}" == auto ]]; then
-    touch "$XRAY_DIR/.sub-heal" 2>/dev/null || true
-    _xsub_due || return 0
-  fi
-  url=$(_xsub_get URL); ins=0; [[ "$(_xsub_get INSECURE)" == 1 ]] && ins=1
-  if _xsub_url_ok "$url" "$ins" && _xray_sub_sync "$url" "$ins"; then return 0; fi
-  _xsub_set "CHECKED=$(date +%s)" "ERROR=${XSUB_WHY:-не обновилась}"
-  log_info "xray: подписка не обновилась — ${XSUB_WHY:-?}"
-  return 1
-}
-
-# Убрать подписку и её серверы. Если туннель держится только на них — отказ.
-xray_sub_off() {
-  local res changed gone=() subs=() moved=""
-  xray_installed || { err "Xray не установлен"; return 1; }
-  xray_sub_on || [[ -s "$XRAY_SUB_LIST" ]] || { info "Подписки нет"; return 0; }
-  if ! xray_tags | grep -qv '^sub_' && _xray_enabled; then
-    err "Туннель Xray работает только на серверах подписки — сначала выключи его или добавь свой выход ссылкой"
+  acme_install || return 1
+  ufw_allow 80/tcp "$CERT_TAG"
+  info "Let's Encrypt: сертификат на $name…"
+  mkdir -p "$ACME_HOME"
+  out=$(acme --issue --server letsencrypt -d "$name" --standalone --httpport 80 --keylength ec-256 "${args[@]}" 2>&1) || rc=$?
+  # Без самого сертификата и путей к файлам acme.sh — только ход выпуска
+  printf '%s\n' "$out" | sed -e 's/^\[[^]]*\] //' -e '/-----BEGIN/,/-----END/d' \
+    | grep -vE '^$|^(Your cert|The intermediate|And the full-chain|ARI suggestedWindow|It is later than|[0-9]{4}-[0-9]{2}-[0-9]{2}T)' \
+    | tail -n 8
+  # 2 — сертификат уже выпущен и продлевать его рано
+  if (( rc != 0 && rc != 2 )); then
+    err "Let's Encrypt не выдал сертификат — проверь, что порт 80 открыт снаружи (и в файрволе хостера)"
     return 1
   fi
-  res=$(py xray-sub-apply "$XRAY_CONF" - "$XRAY_SUB_LIST") || { err "Конфиг Xray не записан"; return 1; }
-  changed=$(python3 -I -c 'import json,sys; d=json.loads(sys.argv[1]); print(int(d["changed"])); print("\n".join(d["gone"]))' "$res")
-  mapfile -t gone < <(tail -n +2 <<< "$changed" | grep .)
-  changed=$(head -1 <<< "$changed")
-  # Клиенты на любом сервере подписки (и уже удалённом руками) — на выход по умолчанию
-  mapfile -t subs < <(cat "$XRAY_PEERS" "$XRAY_PEERS.wgobf" 2>/dev/null | awk -F'|' '$2 ~ /^sub_/ {print $2}' | sort -u)
-  (( ${#subs[@]} )) && moved=$(_xray_peers_untag "${subs[@]}")
-  _xray_prepare || true
-  rm -f "$XRAY_SUB_CONF" "$XRAY_SUB_LIST" "$XRAY_DIR/.sub-heal"
-  _xray_sub_timer off
-  log_info "xray: подписка убрана"
-  ok "Подписка убрана${gone[*]:+, её серверов: ${#gone[@]}}"
-  (( ${moved:-0} )) && info "Клиенты её серверов ($moved) — на выходе по умолчанию"
-  if (( changed )) && _xray_enabled; then info "Перезапускаю туннель"; xray_restart || true; fi
-  return 0
+  mkdir -p "$CERT_DIR" && chmod 700 "$CERT_DIR"
+  # Был готовый сертификат — здесь ссылки на чужие файлы: acme.sh записал бы
+  # прямо в них и затёр сертификат той программы
+  rm -f "$CERT_FULL" "$CERT_KEY"
+  acme --install-cert -d "$name" --ecc --key-file "$CERT_KEY" --fullchain-file "$CERT_FULL" &>/dev/null
+  cert_installed || { err "Сертификат выпущен, но не скопирован в $CERT_DIR"; return 1; }
+  chmod 600 "$CERT_KEY"
+  # Прежний адрес больше не продлеваем — иначе таймер дёргал бы 80-й порт зря
+  old=$(cert_get name)
+  [[ "$(cert_get kind)" != external && -n "$old" && "$old" != "$name" ]] && acme --remove -d "$old" --ecc &>/dev/null
+  printf 'kind=%s\nname=%s\n' "$kind" "$name" | write_file "$CERT_STATE" 600
+  cert_timer_install
+  log_info "сертификат: $kind $name"
+  ok "Сертификат на $name до $(date -d "@$(cert_expires)" '+%d.%m.%Y %H:%M'), продлевается сам"
 }
 
-_xray_sub_timer() {  # on|off
-  if [[ "$1" == off ]]; then remove_unit "$XRAY_SUB_TIMER" "${XRAY_SUB_TIMER%.timer}.service"; return 0; fi
-  write_unit "${XRAY_SUB_TIMER%.timer}.service" <<EOF
-[Unit]
-Description=AWG Toolza — подписка Xray: обновить, если подошёл срок
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-Environment=API_LOCK_WAIT=900
-TimeoutStartSec=1200
-ExecStart=$SCRIPT_PATH api xray sub update auto
-EOF
-  write_unit "$XRAY_SUB_TIMER" <<'EOF'
-[Unit]
-Description=AWG Toolza — подписка Xray: проверка раз в час
-
-[Timer]
-OnBootSec=300
-OnUnitActiveSec=3600
-RandomizedDelaySec=300
-
-[Install]
-WantedBy=timers.target
-EOF
-  systemctl enable --now "$XRAY_SUB_TIMER" &>/dev/null || warn "Таймер подписки не включился"
+cert_remove() {
+  local name
+  name=$(cert_get name)
+  # Готовый сертификат чужой — убираем только свои ссылки на него
+  [[ "$(cert_get kind)" != external && -n "$name" && -x "$ACME_DIR/acme.sh" ]] && acme --remove -d "$name" --ecc &>/dev/null
+  remove_unit "$CERT_TIMER" "$CERT_SERVICE"
+  rm -rf "$CERT_DIR" "$CERT_STATE"
+  ufw_delete_matching "$CERT_TAG"
+  log_info "сертификат удалён"
+  ok "Сертификат удалён"
 }
 
-# Сторож: таймера нет (восстановили бэкап, Xray переустановлен) — поставить;
-# молчит больше трёх часов — перезапустить
-xray_sub_watchdog() {
-  local f="$XRAY_DIR/.sub-heal" age
-  xray_sub_on && xray_installed || return 0
-  if ! unit_enabled "$XRAY_SUB_TIMER"; then _xray_sub_timer on; touch "$f" 2>/dev/null; return 0; fi
-  [[ -f "$f" ]] || { touch "$f" 2>/dev/null; return 0; }
-  age=$(( $(date +%s) - $(stat -c %Y "$f" 2>/dev/null || echo 0) ))
-  (( age < 10800 )) && return 0
-  touch "$f"
-  timer_heal "$XRAY_SUB_TIMER"
-}
-
-xray_sub_status() {
-  local upd err tot exp
-  if ! xray_sub_on; then echo -e "  Подписка  : ${D}○ не задана${N}"; return 0; fi
-  upd=$(_xsub_num UPDATED); err=$(_xsub_get ERROR)
-  echo -e "  Подписка  : ${W}$(xray_sub_site)${N}$([[ -n "$(_xsub_get TITLE)" ]] && echo " ${D}($(_xsub_get TITLE))${N}") — серверов $(_xsub_num COUNT)"
-  (( upd )) && echo -e "  ${D}  обновлена $(date -d "@$upd" '+%d.%m %H:%M'), раз в $(xray_sub_every) ч${N}"
-  tot=$(_xsub_num TOTAL); exp=$(_xsub_num EXPIRE)
-  (( tot )) && echo -e "  ${D}  трафик $(fmt_bytes $(( $(_xsub_num UP) + $(_xsub_num DOWN) ))) из $(fmt_bytes "$tot")${N}"
-  (( exp )) && echo -e "  ${D}  действует до $(date -d "@$exp" '+%d.%m.%Y')${N}"
-  [[ -n "$err" ]] && echo -e "  ${Y}  ▲ $err${N}"
-  return 0
-}
-
-do_xray_sub_menu() {
-  local c url
-  xray_installed || { err "Сначала установи Xray"; return 1; }
-  echo ""
-  hdr "Подписка Xray"
-  echo -e "  ${D}Адрес подписки провайдера (3x-ui, Marzban, Remnawave…): её серверы становятся выходами"
-  echo -e "  Xray и обновляются сами. Свои выходы (ссылкой) не трогаются.${N}"
-  echo ""
-  xray_sub_status
-  echo ""
-  echo -e "  ${C}1)${N} $(xray_sub_on && echo "Сменить адрес" || echo "Задать адрес")"
-  xray_sub_on && echo -e "  ${C}2)${N} Обновить сейчас"
-  xray_sub_on && echo -e "  ${C}3)${N} Убрать подписку ${D}(и её серверы)${N}"
-  echo -e "  ${W}0)${N} ← Назад"
-  read_choice c "${C}  Выбор: ${N}" 0 "$(xray_sub_on && echo 3 || echo 1)" 0
-  case "$c" in
-    1) read_line url "${C}  Адрес подписки (https://…): ${N}"
-       url="${url//[[:space:]]/}"
-       [[ -n "$url" ]] || return 0
-       if [[ "$url" == http://* ]]; then
-         warn "Адрес по http: подписку могут подменить по дороге"
-         ask_yes "  Всё равно использовать? [y/N]: " n || return 0
-         xray_sub_set "$url" insecure
-       else
-         xray_sub_set "$url"
-       fi ;;
-    2) xray_sub_update ;;
-    3) read_confirm "${R}  Убрать подписку и её серверы? (введи yes): ${N}" || return 0
-       xray_sub_off ;;
+cert_state_line() {
+  local exp k
+  cert_installed || { echo -e "${D}нет${N}"; return; }
+  exp=$(cert_expires)
+  case "$(cert_get kind)" in
+    ip) k=IP ;; external) k="готовый, $(cert_get source)" ;; *) k=домен ;;
   esac
-}
-
-# ── Маршрутизация (awg-xray-routing.service) ──────────────
-xray_routing_run() {
-  local i nat=""
-  if [[ "${1:-}" == stop ]]; then rt_down "$XRAY_IF" "$XRAY_TABLE"; return 0; fi
-  # Inbound tun самого Xray выбирает выход клиента по его адресу — без NAT
-  grep -qx 'tun_mode=native' "$XRAY_STATE" 2>/dev/null && nat=nonat
-  for i in $(seq 1 40); do ip link show "$XRAY_IF" &>/dev/null && break; sleep 0.5; done
-  ip link show "$XRAY_IF" &>/dev/null || { echo "$XRAY_IF не появился" >&2; return 1; }
-  ip addr add "$XRAY_TUN_ADDR" dev "$XRAY_IF" 2>/dev/null || true
-  ip link set "$XRAY_IF" up
-  # Мёртвый выход — не повод оставить клиентов без интернета: ждём до
-  # минуты (при загрузке сеть поднимается не сразу), потом идём напрямую.
-  for i in $(seq 1 8); do
-    socks_probe "$XRAY_SOCKS" >/dev/null && { rt_up "$XRAY_IF" "$XRAY_TABLE" "$XRAY_PEERS" "" "$nat"; return; }
-    sleep 5
-  done
-  echo "через Xray трафик не идёт — клиенты Xray не переведены в туннель" >&2
-  echo "$XRAY_CHECK_HINT (Туннели → Xray → Диагностика)" >&2
-  return 1
-}
-
-_xray_emit_routing() {
-  emit_script "$XRAY_ROUTING_SCRIPT" 'xray_routing_run "$@"' XRAY_IF XRAY_TABLE XRAY_PEERS XRAY_STATE \
-    XRAY_TUN_ADDR XRAY_SOCKS XRAY_CHECK_HINT socks_probe "${RT_FUNCS[@]}" xray_routing_run
-}
-
-_xray_write_units() {  # режим
-  local mode="$1" after="$XRAY_UNIT"
-  _xray_emit_routing || return 1
-  write_unit "$XRAY_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — Xray
-After=network-online.target awg-quick@awg0.service
-Wants=network-online.target
-ConditionPathExists=$XRAY_STATE
-
-[Service]
-ExecStart=$XRAY_BIN run -c $XRAY_CONF
-# После перезапуска Xray (в том числе автоматического) xray0 создаётся
-# заново, а маршрут в таблице 201 умирает вместе со старым интерфейсом.
-ExecStartPost=-/usr/bin/systemctl --no-block restart $XRAY_ROUTING_UNIT
-Restart=on-failure
-RestartSec=5
-LimitNOFILE=65535
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  if [[ "$mode" == tun2socks ]]; then
-    after="$XRAY_UNIT $XRAY_TUN_UNIT"
-    # Флаги только в длинной форме: pflag на «-device» печатает usage и
-    # выходит с кодом 0 — юнит «работает» без интерфейса.
-    write_unit "$XRAY_TUN_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — xray0 через tun2socks
-After=$XRAY_UNIT
-PartOf=$XRAY_UNIT
-
-[Service]
-ExecStart=$T2S_BIN --device tun://$XRAY_IF --proxy socks5://$XRAY_SOCKS --loglevel warn
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  else
-    remove_unit "$XRAY_TUN_UNIT"
-  fi
-  write_unit "$XRAY_ROUTING_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — маршруты клиентов в Xray
-After=$after awg-quick@awg0.service
-PartOf=$XRAY_UNIT
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-TimeoutStartSec=180
-ExecStart=$XRAY_ROUTING_SCRIPT start
-ExecStop=$XRAY_ROUTING_SCRIPT stop
-
-[Install]
-WantedBy=multi-user.target
-EOF
-}
-
-# ── Включение / выключение ────────────────────────────────
-xray_up() {
-  local mode=native why owners i units
-  server_exists || { err "Сначала создай сервер"; return 1; }
-  xray_installed || { err "Сначала установи Xray"; return 1; }
-  xray_is_up && { info "Xray уже включён"; return 0; }
-  [[ -n "$(xray_tags)" ]] || { err "Нет ни одного выхода — добавь выход ссылкой"; return 1; }
-  tunnel_guard xray || return 1
-  if ! xray_tun_supported; then
-    mode=tun2socks
-    info "Эта сборка Xray без inbound tun — xray0 поднимет tun2socks"
-    t2s_install_bin || return 1
-  fi
-  peers_sync "$XRAY_PEERS"; peers_seed "$XRAY_PEERS"
-  py xray-prepare "$XRAY_CONF" "$mode" "$XRAY_PEERS" || { err "Не удалось подготовить конфиг"; return 1; }
-  # Прежние версии запускали Xray временными юнитами с теми же именами
-  systemctl stop "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
-  systemctl reset-failed "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
-  owners=$(xray_port_owners)
-  if [[ -n "$owners" ]]; then
-    err "$XRAY_SOCKS уже занят — Xray не запустится:"
-    sed 's/^/      /' <<< "$owners"
-    info "Если это забытый ручной запуск: pkill -f 'xray run'"
-    return 1
-  fi
-  if ! why=$(xray_test); then
-    err "Xray отверг конфиг:"
-    sed 's/^/      /' <<< "$why"
-    info "Разбор по выходам — «Диагностика»"
-    return 1
-  fi
-  printf 'active\nclient_net=%s\niface=%s\ntun_dev=%s\ntun_mode=%s\n' \
-    "$(server_net)" "$(uplink_iface)" "$XRAY_IF" "$mode" | write_file "$XRAY_STATE" 644
-  _xray_write_units "$mode" || return 1
-  units=("$XRAY_UNIT")
-  [[ "$mode" == tun2socks ]] && units+=("$XRAY_TUN_UNIT")
-  systemctl start "${units[@]}" &>/dev/null
-  for i in $(seq 1 20); do ip link show "$XRAY_IF" &>/dev/null && break; sleep 0.5; done
-  if ! unit_active "$XRAY_UNIT" || ! ip link show "$XRAY_IF" &>/dev/null; then
-    err "Xray не поднял $XRAY_IF: journalctl -u $XRAY_UNIT -n 30"
-    xray_down quiet
-    return 1
-  fi
-  info "Проверяю, идёт ли трафик через Xray..."
-  if ! why=$(socks_probe "$XRAY_SOCKS"); then
-    err "Через Xray трафик не идёт (ответ: $why) — туннель не включаю"
-    info "${XRAY_CHECK_HINT^}"
-    info "Клиенты остались на прямом маршруте"
-    xray_down quiet
-    return 1
-  fi
-  systemctl start "$XRAY_ROUTING_UNIT" || { err "Маршруты не применились: journalctl -u $XRAY_ROUTING_UNIT"; xray_down quiet; return 1; }
-  systemctl enable "${units[@]}" "$XRAY_ROUTING_UNIT" &>/dev/null
-  ok "Xray включён ($mode): клиентов через туннель — $(grep -c . "$XRAY_PEERS" || true)"
-}
-
-xray_down() {
-  # Состояние — раньше остановки: ExecStop маршрутов в режиме «блокировать»
-  # иначе удержал бы клиентов, а ConditionPathExists не даст Xray стартовать
-  rm -f "$XRAY_STATE"
-  systemctl stop "$XRAY_ROUTING_UNIT" &>/dev/null || true
-  systemctl disable "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
-  systemctl stop "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
-  systemctl reset-failed "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" &>/dev/null || true
-  rt_down "$XRAY_IF" "$XRAY_TABLE"
-  ip link del "$XRAY_IF" &>/dev/null || true
-  [[ "${1:-}" == quiet ]] || ok "Xray выключен — клиенты идут напрямую"
-}
-
-xray_restart() { xray_down quiet; xray_up; }
-
-xray_remove() {
-  read_confirm "${R}  Удалить Xray (бинарь, конфиг с выходами, службы)? (введи yes): ${N}" || return 0
-  xray_uninstall
-}
-
-xray_uninstall() {
-  xray_down quiet
-  remove_unit "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
-    "$XRAY_SUB_TIMER" "${XRAY_SUB_TIMER%.timer}.service"
-  rm -rf "$XRAY_DIR" "$XRAY_BIN" "$XRAY_ROUTING_SCRIPT" \
-    "$XRAY_ASSET_DIR"/geoip.dat "$XRAY_ASSET_DIR"/geosite.dat "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat
-  ok "Xray удалён"
-}
-
-# ── Статус и диагностика ──────────────────────────────────
-xray_status() {
-  local tags=() n total name tag fail obs_line
-  if ! xray_installed; then echo -e "  Xray      : ${D}○ не установлен${N}"; return 0; fi
-  echo -e "  Версия    : $("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
-  fail=$(xray_fail)
-  if [[ "$fail" == notraffic ]]; then
-    echo -e "  Туннель   : ${R}▲ включён, но через выход трафик не идёт${N} — клиенты Xray не в туннеле"
-    echo -e "  ${D}  ${XRAY_CHECK_HINT^}${N}"
-  elif ip link show "$XRAY_IF" &>/dev/null; then
-    echo -e "  Туннель   : ${G}● включён${N} ${D}($(xray_state_get tun_mode))${N}"
-    n=$(grep -c . "$XRAY_PEERS" 2>/dev/null || true); total=$(clients_name_ip | wc -l)
-    echo -e "  Клиентов  : ${W}${n:-0}${N} из $total через Xray"
-  elif [[ -f "$XRAY_STATE" ]]; then
-    echo -e "  Туннель   : ${R}▲ включён, но не запущен${N} — «Перезапустить»; не поднимется — «Диагностика»"
-  else
-    echo -e "  Туннель   : ${D}○ выключен${N}"
-  fi
-  mapfile -t tags < <(xray_tags)
-  echo -e "  Выходы    : ${W}${tags[*]:-нет}${N}"
-  echo -e "  Балансир  : $(py xray-balancer-get "$XRAY_CONF" 2>/dev/null || echo off)"
-  if xray_obs_on; then
-    obs_line=$(py xray-observatory-get "$XRAY_CONF" line 2>/dev/null) || true
-    [[ -n "$obs_line" ]] && echo -e "  Проверка  : ${W}$obs_line${N}"
-  fi
-  (( ${#tags[@]} )) && echo -e "  По умолч. : ${W}$(py xray-main-get "$XRAY_CONF" 2>/dev/null | sed 's/^balancer$/балансировщик/')${N}"
-  xray_client_outs | while IFS='|' read -r name _ tag; do
-    echo -e "  ${D}  $name → $tag$(xray_tags | grep -qxF "$tag" || echo " (выхода нет — по умолчанию)")${N}"
-  done
-  xray_ru_on && echo -e "  РФ-сайты  : ${G}напрямую${N}"
-  xray_sub_on && xray_sub_status
-  return 0
-}
-
-# Выходы, которых эта сборка Xray не принимает (по тегу в строке).
-xray_bad_outbounds() {
-  local t probe
-  mktmp probe .json || return 1
-  while IFS= read -r t; do
-    py xray-probe-tag "$XRAY_CONF" "$t" "$probe" && ! xray_test "$probe" >/dev/null && echo "$t"
-  done < <(xray_tags)
-  return 0
-}
-
-xray_fix() {
-  local bad=()
-  mapfile -t bad < <(xray_bad_outbounds)
-  if (( ${#bad[@]} )); then
-    py xray-del "$XRAY_CONF" "${bad[@]}"
-    _xray_peers_untag "${bad[@]}" >/dev/null
-  fi
-  _xray_prepare
-  if xray_test >/dev/null; then ok "Конфиг принят Xray${bad[*]:+, убраны: ${bad[*]}}"
-  else err "Конфиг всё ещё отвергается"; return 1; fi
-}
-
-xray_diagnose() {
-  local owners why bad=()
-  xray_installed || { err "Xray не установлен"; return 1; }
-  info "Бинарь: $("$XRAY_BIN" version 2>/dev/null | head -1)"
-  if xray_tun_supported; then info "Inbound tun: есть — xray0 поднимает сам Xray"
-  else info "Inbound tun: нет — xray0 поднимает tun2socks через $XRAY_SOCKS"; fi
-  owners=$(xray_port_owners)
-  if (( $(grep -c . <<< "$owners") > 1 )); then
-    err "На $XRAY_SOCKS слушают несколько процессов — трафик делится между ними:"
-    sed 's/^/      /' <<< "$owners"
-  elif [[ -n "$owners" ]]; then
-    info "$XRAY_SOCKS слушает: $owners"
-  fi
-  if why=$(xray_test); then ok "Конфиг принят Xray"; return 0; fi
-  err "Конфиг отвергнут:"
-  sed 's/^/      /' <<< "$why"
-  mapfile -t bad < <(xray_bad_outbounds)
-  if (( ${#bad[@]} )); then
-    warn "Эта сборка Xray не принимает выходы: ${bad[*]}"
-    if (( AUTO )); then info "Убрать их — «Починить конфиг»"
-    elif ask_yes "  Удалить их из конфига? [Y/n]: " y; then xray_fix; fi
-  else
-    info "Выходы по отдельности принимаются — дело в маршрутизации."
-    info "Включение туннеля само чинит ссылки на удалённые выходы."
-  fi
-}
-
-do_xray_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "Xray"
-    xray_status
-    echo ""
-    echo -e "  ${C}1)${N} Установить / обновить"
-    echo -e "  ${C}2)${N} Добавить выход (ссылка)"
-    echo -e "  ${C}s)${N} Подписка $(xray_sub_on && echo -e "${G}● $(xray_sub_site)${N}" || echo -e "${D}○ нет${N}")"
-    echo -e "  ${C}3)${N} Удалить выход"
-    echo -e "  ${C}4)${N} Балансировщик"
-    echo -e "  ${C}m)${N} Выход по умолчанию"
-    echo -e "  ${C}o)${N} Свой выход клиенту"
-    echo -e "  ${C}5)${N} Включить туннель"
-    echo -e "  ${C}6)${N} Выключить туннель"
-    echo -e "  ${C}7)${N} Перезапустить туннель"
-    echo -e "  ${C}8)${N} Клиенты в Xray"
-    echo -e "  ${C}9)${N} Диагностика"
-    echo -e "  ${C}r)${N} РФ-сайты напрямую $(xray_ru_on && echo -e "${G}● вкл${N}" || echo -e "${D}○ выкл${N}")"
-    echo -e "  ${R}d)${N} Удалить Xray"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "r|d|m|o|s"
-    case "$c" in
-      1) xray_install || true ;;
-      2) xray_add_outbound || true ;;
-      s) do_xray_sub_menu || true ;;
-      3) xray_del_outbound || true ;;
-      4) xray_balancer_menu || true ;;
-      m) xray_main_menu || true ;;
-      o) xray_client_menu || true ;;
-      5) xray_up || true ;;
-      6) xray_down ;;
-      7) xray_restart || true ;;
-      8) tunnel_peers_menu "Клиенты в Xray" "$XRAY_PEERS" "$XRAY_IF" "$XRAY_TABLE"; continue ;;
-      9) xray_diagnose || true ;;
-      r) xray_ru_toggle || true ;;
-      d) xray_remove || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# ═════ tun2socks ═════
-# tun2socks: все клиенты AWG уходят через внешний SOCKS5-прокси.
-# tun0 поднимает tun2socks, маршруты ставит скрипт из ExecStartPost —
-# поэтому после перезагрузки туннель восстанавливается целиком.
-# Маршрутизируется вся подсеть клиентов (таблица 100), без выбора клиентов.
-
-t2s_proxy() { head -1 "$T2S_CONF" 2>/dev/null | tr -d '[:space:]'; }
-
-_t2s_arch() {
-  case "$(uname -m)" in
-    x86_64|amd64) echo amd64 ;; aarch64|arm64) echo arm64 ;;
-    armv7l|armv7) echo armv7 ;; *) echo "" ;;
-  esac
-}
-
-# Бинарь нужен и туннелю tun2socks, и Xray без inbound tun.
-# Флаг --version именно длинный: pflag на «-version» выходит с кодом 2.
-t2s_install_bin() {
-  local arch tmp bin
-  "$T2S_BIN" --version &>/dev/null && return 0
-  arch=$(_t2s_arch)
-  [[ -n "$arch" ]] || { err "Архитектура $(uname -m) не поддерживается tun2socks"; return 1; }
-  need_cmds unzip:unzip || return 1
-  mktmp tmp -d || return 1
-  info "Скачиваю tun2socks..."
-  gh_fetch "https://github.com/xjasonlyu/tun2socks/releases/latest/download/tun2socks-linux-$arch.zip" \
-    "$tmp/t.zip" 500000 zip || { err "tun2socks не скачался ни напрямую, ни через зеркала"; return 1; }
-  unzip -qo "$tmp/t.zip" -d "$tmp/x" || { err "Архив tun2socks не распаковался"; return 1; }
-  # Имя бинаря в архиве меняется от релиза к релизу
-  bin=$(find "$tmp/x" -type f -name 'tun2socks*' | head -1)
-  [[ -n "$bin" ]] && head -c4 "$bin" | grep -q $'\x7fELF' || { err "В архиве нет бинаря tun2socks"; return 1; }
-  chmod 755 "$bin"
-  "$bin" --version &>/dev/null || { err "tun2socks не запускается на этой системе"; return 1; }
-  install -m 755 "$bin" "$T2S_BIN"
-  ok "tun2socks: $("$T2S_BIN" --version 2>/dev/null | head -1)"
-}
-
-# Точка входа ExecStartPost / ExecStopPost.
-t2s_routing_run() {
-  local i
-  if [[ "${1:-}" == stop ]]; then rt_down "$T2S_IF" "$T2S_TABLE"; return 0; fi
-  for i in $(seq 1 20); do ip link show "$T2S_IF" &>/dev/null && break; sleep 0.5; done
-  ip link show "$T2S_IF" &>/dev/null || { echo "$T2S_IF не появился" >&2; return 1; }
-  ip addr add "$T2S_ADDR" dev "$T2S_IF" 2>/dev/null || true
-  ip link set "$T2S_IF" up
-  sysctl -qw net.ipv4.ip_forward=1 2>/dev/null || true
-  rt_up "$T2S_IF" "$T2S_TABLE" -
-}
-
-t2s_up() {
-  local proxy="${1:-$(t2s_proxy)}" why i
-  server_exists || { err "Сначала создай сервер"; return 1; }
-  [[ "$proxy" =~ ^[A-Za-z0-9._-]+:[0-9]+$ ]] || { err "Нужен адрес вида IP:ПОРТ (сейчас: ${proxy:-пусто})"; return 1; }
-  t2s_is_up && { info "tun2socks уже включён"; return 0; }
-  tunnel_guard tun2socks || return 1
-  t2s_install_bin || return 1
-  [[ -c /dev/net/tun ]] || modprobe tun 2>/dev/null || true
-  # Настоящий запрос через прокси до того, как трогать маршруты: мёртвый
-  # прокси иначе оставил бы всех клиентов без интернета.
-  info "Проверяю SOCKS5 $proxy..."
-  if ! why=$(socks_probe "$proxy"); then
-    err "Через $proxy трафик не идёт (ответ: $why) — туннель не включаю"
-    [[ "$proxy" == "$XRAY_SOCKS" || "$proxy" == "localhost:${XRAY_SOCKS##*:}" ]] \
-      && info "Это SOCKS-вход Xray — Xray включается в своём разделе (Туннели → Xray)"
-    return 1
-  fi
-  mkdir -p "$T2S_DIR"
-  echo "$proxy" | write_file "$T2S_CONF" 600
-  emit_script "$T2S_ROUTING_SCRIPT" 't2s_routing_run "$@"' T2S_IF T2S_TABLE T2S_ADDR \
-    "${RT_FUNCS[@]}" t2s_routing_run || return 1
-  write_unit "$T2S_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — клиенты через SOCKS5 (tun2socks)
-After=network-online.target awg-quick@awg0.service
-Wants=network-online.target
-
-[Service]
-ExecStart=$T2S_BIN --device tun://$T2S_IF --proxy socks5://$proxy --loglevel warn
-ExecStartPost=$T2S_ROUTING_SCRIPT start
-ExecStopPost=$T2S_ROUTING_SCRIPT stop
-Restart=on-failure
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  ip link del "$T2S_IF" &>/dev/null || true
-  if ! systemctl enable --now "$T2S_UNIT" &>/dev/null; then
-    err "tun2socks не запустился:"
-    journalctl -u "$T2S_UNIT" -n 15 --no-pager 2>/dev/null | sed 's/^/    /'
-    t2s_down quiet
-    return 1
-  fi
-  for i in $(seq 1 10); do grep -q "lookup $T2S_TABLE" <<< "$(ip rule show)" && break; sleep 0.5; done
-  ok "tun2socks включён: все клиенты идут через $proxy"
-}
-
-t2s_down() {
-  systemctl disable --now "$T2S_UNIT" &>/dev/null || true
-  systemctl reset-failed "$T2S_UNIT" &>/dev/null || true
-  rt_down "$T2S_IF" "$T2S_TABLE"
-  ip link del "$T2S_IF" &>/dev/null || true
-  [[ "${1:-}" == quiet ]] || ok "tun2socks выключен — клиенты идут напрямую"
-}
-
-t2s_remove() {
-  read_confirm "${R}  Удалить tun2socks (служба, бинарь, адрес прокси)? (введи yes): ${N}" || return 0
-  t2s_uninstall
-}
-
-t2s_uninstall() {
-  t2s_down quiet
-  remove_unit "$T2S_UNIT"
-  rm -rf "$T2S_DIR" "$T2S_ROUTING_SCRIPT"
-  # Бинарь нужен и Xray без inbound tun
-  [[ -f "$XRAY_STATE" && "$(xray_state_get tun_mode)" == tun2socks ]] || rm -f "$T2S_BIN"
-  ok "tun2socks удалён"
-}
-
-do_tun2socks_menu() {
-  local c p saved
-  while true; do
-    saved=$(t2s_proxy)
-    echo ""
-    hdr "tun2socks (все клиенты через SOCKS5)"
-    if t2s_is_up; then echo -e "  Статус : ${G}● включён${N}   Прокси: ${W}$saved${N}"
-    else echo -e "  Статус : ${D}○ выключен${N}${saved:+   Прокси: $saved}"; fi
-    echo ""
-    echo -e "  ${C}1)${N} Включить"
-    echo -e "  ${C}2)${N} Выключить"
-    echo -e "  ${C}3)${N} Журнал"
-    echo -e "  ${R}d)${N} Удалить"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d"
-    case "$c" in
-      1) echo -e "  ${D}Адрес SOCKS5-прокси, например 127.0.0.1:1080 или 5.6.7.8:1080${N}"
-         read_line p "${C}  IP:ПОРТ${saved:+ (Enter = $saved)}: ${N}"
-         t2s_up "${p:-$saved}" || true ;;
-      2) t2s_down ;;
-      3) journalctl -u "$T2S_UNIT" -n 50 --no-pager 2>/dev/null || true ;;
-      d) t2s_remove || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# ═════ exits ═════
-# AWG exit-ноды: клиенты выходят в интернет через другие AWG/WG-серверы.
-# Каждая нода — клиентский конфиг awg-exit-<имя>.conf с «Table = off»
-# (без него awg-quick увёл бы в ноду весь сервер вместе с SSH), поднимается
-# своим awg-quick@awg-exit-<имя>.
-#
-# Маршруты: общая таблица 202 (одна нода или ECMP между всеми), плюс
-# персональные таблицы 210-249 — клиенту можно назначить свою ноду.
-# Номер персональной таблицы — порядок ноды в отсортированном списке: между
-# остановкой и запуском правила пересоздаются целиком, поэтому сдвиг номера
-# после добавления ноды ничего не ломает.
-#
-# exits_state: «active|inactive», mode=all|peers, balancer=single|ecmp, single_exit=,
-# order= (запасные ноды общего выхода по порядку, через запятую)
-# exits_peers.list: «IP» — общий выход, «IP|нода» — персональная нода.
-#
-# Сторож (awg2-exits-health.timer, раз в 30 с) пробует выход в интернет через
-# каждую ноду. Упавшая выпадает: общий выход — первая живая по порядку
-# (основная → запасные; поднялась основная — общий выход возвращается на неё),
-# в ECMP — остальные живые, клиент упавшей персональной ноды идёт через общий
-# выход. Маршруты меняются в таблицах на ходу, правила клиентов не трогаются —
-# нет мгновения, когда клиент уходит напрямую. Упали все — как «Если туннель
-# упал»: «блокировать» держит клиентов, «напрямую» отпускает.
-
-exits_nodes() {
-  local f n
-  for f in "$EXITS_DIR"/awg-exit-*.conf; do
-    [[ -f "$f" ]] || continue
-    n="${f##*/awg-exit-}"; echo "${n%.conf}"
-  done | LC_ALL=C sort
-}
-
-# Ноды для карточек панели: имя, поднята, адрес, рукопожатие, принято, отдано,
-# протокол (awg — есть параметры обфускации, иначе wg), у сторожа: up|down
-# (пусто — ещё не проверялась), с какого времени, причина
-exits_node_rows() {
-  local n f ep up hs rx tx proto dump hst hsince hwhy
-  while IFS= read -r n; do
-    f="$EXITS_DIR/awg-exit-$n.conf"
-    ep=$(sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$f" 2>/dev/null | head -1 | tr -d '\t\r')
-    if grep -qE '^[[:space:]]*(Jc|S1|H1)[[:space:]]*=' "$f" 2>/dev/null; then proto=awg; else proto=wg; fi
-    up=0 hs=0 rx=0 tx=0
-    if ip link show "awg-exit-$n" &>/dev/null; then
-      up=1
-      dump=$(awg show "awg-exit-$n" dump 2>/dev/null | sed -n 2p)
-      [[ -z "$dump" ]] || IFS=$'\t' read -r _ _ _ _ hs rx tx _ <<< "$dump"
-    fi
-    [[ "$hs" =~ ^[0-9]+$ ]] || hs=0; [[ "$rx" =~ ^[0-9]+$ ]] || rx=0; [[ "$tx" =~ ^[0-9]+$ ]] || tx=0
-    hst="" hsince=0 hwhy=""
-    if [[ -f "$EXITS_HEALTH_DIR/$n" ]]; then read -r hst _ _ hsince hwhy <<< "$(_exits_hstate "$n")"; fi
-    [[ "$hwhy" == - ]] && hwhy=""
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$n" "$up" "$ep" "$hs" "$rx" "$tx" "$proto" "$hst" "$hsince" "$hwhy"
-  done < <(exits_nodes)
-}
-
-exits_up_nodes() {
-  local n
-  while IFS= read -r n; do
-    if ip link show "awg-exit-$n" &>/dev/null; then echo "$n"; fi
-  done < <(exits_nodes)
-}
-
-exits_state_get() { sed -n "s/^$1=//p" "$EXITS_STATE" 2>/dev/null | head -1; }
-
-# exits_state_set ключ значение ... — ключи: state mode balancer single_exit
-exits_state_set() {
-  local st mode bal single order
-  st=$(head -1 "$EXITS_STATE" 2>/dev/null || true)
-  [[ "$st" == active ]] || st=inactive
-  mode=$(exits_state_get mode); bal=$(exits_state_get balancer); single=$(exits_state_get single_exit)
-  order=$(exits_state_get order)
-  while (( $# >= 2 )); do
-    case "$1" in
-      state) st="$2" ;; mode) mode="$2" ;; balancer) bal="$2" ;; single_exit) single="$2" ;; order) order="$2" ;;
-    esac
-    shift 2
-  done
-  mkdir -p "$EXITS_DIR"
-  printf '%s\nmode=%s\nbalancer=%s\nsingle_exit=%s\norder=%s\n' "$st" "${mode:-all}" "${bal:-single}" "$single" "$order" \
-    | write_file "$EXITS_STATE" 600
-}
-
-exits_table_for() {  # нода → номер персональной таблицы
-  local n i=0
-  while IFS= read -r n; do
-    if [[ "$n" == "$1" ]]; then
-      (( EXITS_TABLE_BASE + i <= EXITS_TABLE_MAX )) || return 1
-      echo $(( EXITS_TABLE_BASE + i )); return 0
-    fi
-    i=$((i + 1))
-  done < <(exits_nodes)
-  return 1
-}
-
-exits_rules_clear() {
-  local t
-  for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
-    rt_rules_clear "$t"
-    ip route flush table "$t" 2>/dev/null || true
-  done
-}
-
-# ── Маршрутизация (awg-exits-routing.service) ─────────────
-# Правило клиента «IP[|нода]»: у своей ноды — её таблица. Нода живая — маршрут
-# через неё; упала или не поднята — в её таблице общий выход (вернётся нода —
-# сторож вернёт и маршрут, правило клиента не трогая); удалена — общая таблица.
-exits_peer_rule() {  # строка «живые ноды через пробел, по порядку»
-  local line="${1//[[:space:]]/}" live=() pip pnode="" table t
-  read -r -a live <<< "${2:-}"
-  pip="${line%%|*}"
-  [[ "$line" == *"|"* ]] && pnode="${line#*|}"
-  valid_ip "$pip" || return 0
-  table="$EXITS_TABLE"
-  if [[ -n "$pnode" ]] && t=$(exits_table_for "$pnode"); then
-    if [[ " ${live[*]} " == *" $pnode "* ]]; then
-      ip route replace default dev "awg-exit-$pnode" table "$t" 2>/dev/null && table="$t"
-    elif (( ${#live[@]} )); then
-      _exits_shared_route "$t" "${live[@]}" 2>/dev/null && table="$t"
-    else
-      table="$t"        # живых нет: в её таблице только «недоступно» (режим «блокировать»)
-    fi
-    [[ "$table" == "$t" ]] && rt_fail_route "$t"
-  fi
-  ip rule add from "$pip" lookup "$table" priority "$EXITS_TABLE" || true
-}
-
-# ── Сторож нод ────────────────────────────────────────────
-# Порядок нод общего выхода: основная (single_exit), запасные (order), затем
-# остальные по алфавиту. Удалённые выпадают.
-exits_order() {
-  local seen=" " n
-  for n in "$(exits_state_get single_exit)" $(tr ',' ' ' <<< "$(exits_state_get order)") $(exits_nodes); do
-    [[ -n "$n" && "$seen" != *" $n "* && -f "$EXITS_DIR/awg-exit-$n.conf" ]] || continue
-    seen+="$n "
-    echo "$n"
-  done
-}
-
-# Состояние ноды у сторожа: «up|down провалов_подряд удач_подряд с_какого причина»
-_exits_hstate() {
-  local s
-  s=$(cat "$EXITS_HEALTH_DIR/$1" 2>/dev/null)
-  echo "${s:-up 0 0 0 -}"
-}
-_exits_hset() { mkdir -p "$EXITS_HEALTH_DIR" && echo "$2 $3 $4 $5 $6" > "$EXITS_HEALTH_DIR/$1"; }
-exits_node_dead() { [[ "$(_exits_hstate "$1")" == "down "* ]]; }
-exits_dead_list() {  # → «нода:причина,…» упавших по мнению сторожа
-  local n why
-  while IFS= read -r n; do
-    exits_node_dead "$n" || continue
-    read -r _ _ _ _ why <<< "$(_exits_hstate "$n")"
-    echo "$n:$why"
-  done < <(exits_nodes) | paste -sd, -
-}
-
-# Живые ноды по порядку: интерфейс поднят и сторож не признал её упавшей
-exits_live_nodes() {
-  local n
-  while IFS= read -r n; do
-    ip link show "awg-exit-$n" &>/dev/null || continue
-    exits_node_dead "$n" && continue
-    echo "$n"
-  done < <(exits_order)
-}
-
-# Общий выход сейчас: «нода», «нода1+нода2» (ECMP) или пусто
-exits_shared_now() {
-  local live=()
-  mapfile -t live < <(exits_live_nodes)
-  (( ${#live[@]} )) || return 0
-  if [[ "$(exits_state_get balancer)" == ecmp ]] && (( ${#live[@]} > 1 )); then
-    (IFS=+; echo "${live[*]}")
-  else
-    echo "${live[0]}"
-  fi
-}
-
-# Маршрут общего выхода в таблицу: ECMP между живыми или первая живая по порядку
-_exits_shared_route() {  # таблица живые_ноды...
-  local t="$1" n args=()
-  shift
-  if [[ "$(exits_state_get balancer)" == ecmp ]] && (( $# > 1 )); then
-    for n in "$@"; do args+=(nexthop dev "awg-exit-$n" weight 1); done
-    if ip route replace default table "$t" "${args[@]}" 2>/dev/null; then
-      # Хеш по L4: соединение держится одной ноды, а не разъезжается по всем
-      sysctl -qw net.ipv4.fib_multipath_hash_policy=1 2>/dev/null || true
-      return 0
-    fi
-    echo "ядро не приняло ECMP — одна нода: $1" >&2
-  fi
-  ip route replace default dev "awg-exit-$1" table "$t" \
-    || { echo "не удалось поставить маршрут в таблицу $t" >&2; return 1; }
-}
-
-# Проба ноды. 0 — выход в интернет через неё есть; иначе в stdout причина:
-# link — интерфейс не поднят, silent — нода не отвечает (рукопожатия нет),
-# nonet — нода на связи, но выхода в интернет у неё нет
-_exits_probe() {
-  local dev="awg-exit-$1" t hs
-  ip link show "$dev" &>/dev/null || { echo link; return 1; }
-  if command -v ping &>/dev/null; then
-    for t in $EXITS_HC_TARGETS; do ping -c2 -i0.3 -W2 -I "$dev" "$t" &>/dev/null && return 0; done
-  fi
-  # ICMP режут — тогда HTTP через ноду
-  [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 --interface "$dev" "$EXITS_HC_URL" 2>/dev/null)" == 204 ]] \
-    && return 0
-  hs=$(awg show "$dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-  if [[ "$hs" =~ ^[0-9]+$ ]] && (( hs > 0 && $(date +%s) - hs < 180 )); then echo nonet; else echo silent; fi
-  return 1
-}
-
-# Интернет у самого сервера (молчат все ноды разом — дело может быть не в них)
-_exits_server_online() {
-  local t
-  if command -v ping &>/dev/null; then
-    for t in $EXITS_HC_TARGETS; do ping -c1 -W2 "$t" &>/dev/null && return 0; done
-  fi
-  [[ "$(curl -4 -sS -o /dev/null -w '%{http_code}' --max-time 6 "$EXITS_HC_URL" 2>/dev/null)" == 204 ]]
-}
-
-_exits_hlog() { mkdir -p "$(dirname "$EXITS_HEALTH_LOG")" 2>/dev/null; echo "[$(date '+%F %T')] $*" >> "$EXITS_HEALTH_LOG"; }
-
-exits_why_text() {  # link|silent|nonet → пояснение
-  case "$1" in
-    link) echo "интерфейс не поднят" ;;
-    nonet) echo "на связи, но выхода в интернет нет" ;;
-    *) echo "не отвечает" ;;
-  esac
-}
-
-# Есть правила клиентов exit-нод (общая или персональные таблицы)
-_exits_has_rules() {
-  ip rule show 2>/dev/null | awk -v a="$EXITS_TABLE" -v lo="$EXITS_TABLE_BASE" -v hi="$EXITS_TABLE_MAX" '
-    $(NF - 1) == "lookup" && ($NF == a || ($NF >= lo && $NF <= hi)) { f = 1 } END { exit !f }'
-}
-
-# Живые ноды поменялись — маршруты на ходу. Правила клиентов не трогаем: так
-# нет мгновения, когда клиент уходит напрямую.
-exits_routing_refresh() {
-  local live=() rules n t
-  mapfile -t live < <(exits_live_nodes)
-  if ! _exits_has_rules; then
-    # Правил нет: ноды лежали в режиме «напрямую» (или маршруты ещё не ставились)
-    if (( ${#live[@]} )); then exits_routing_start; fi
-    return
-  fi
-  rules=$(ip rule show 2>/dev/null)
-  if (( ! ${#live[@]} )); then
-    if [[ "$(rt_fail_mode exits)" == block ]]; then
-      # Как при упавшем туннеле: в таблицах только «недоступно», клиенты ждут
-      for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
-        [[ "$t" == "$EXITS_TABLE" ]] || grep -qE "lookup $t\$" <<< "$rules" || continue
-        ip route flush table "$t" 2>/dev/null || true
-        ip route replace unreachable default metric 4096 table "$t" 2>/dev/null || true
-      done
-    else
-      exits_rules_clear
-    fi
-    return 0
-  fi
-  for n in "${live[@]}"; do rt_fw_up "awg-exit-$n"; done
-  _exits_shared_route "$EXITS_TABLE" "${live[@]}" || return 1
-  rt_fail_route "$EXITS_TABLE"
-  # Персональные ноды: живая — своя, упавшая — общий выход
-  while IFS= read -r n; do
-    t=$(exits_table_for "$n") || continue
-    grep -qE "lookup $t\$" <<< "$rules" || continue
-    if [[ " ${live[*]} " == *" $n "* ]]; then ip route replace default dev "awg-exit-$n" table "$t" 2>/dev/null || true
-    else _exits_shared_route "$t" "${live[@]}" || true; fi
-    rt_fail_route "$t"
-  done < <(exits_nodes)
-  return 0
-}
-
-# Проход сторожа: пробы, состояние нод, при перемене — маршруты
-exits_health_run() {
-  local nodes=() res=() pids=() i n r st fails oks since why now alive=0 changed=0 before after tmp
-  mapfile -t nodes < <(exits_nodes)
-  (( ${#nodes[@]} )) || return 0
-  # Пробы — разом и без блокировки: мёртвая нода отвечает таймаутом (~10 с),
-  # смена порядка и запуск маршрутов её не ждут
-  tmp=$(mktemp -d) || return 0
-  for i in "${!nodes[@]}"; do
-    ( if r=$(_exits_probe "${nodes[$i]}"); then r=ok; fi; echo "${r:-silent}" > "$tmp/$i" ) &
-    pids+=($!)
-  done
-  wait "${pids[@]}"
-  for i in "${!nodes[@]}"; do
-    res[i]=$(cat "$tmp/$i" 2>/dev/null); res[i]="${res[i]:-silent}"
-    [[ "${res[i]}" == ok ]] && alive=1
-  done
-  rm -rf "$tmp"
-  # Молчат все разом, а у сервера нет интернета — дело не в нодах: не трогаем
-  if (( ! alive )) && ! _exits_server_online; then
-    _exits_hlog "у сервера нет выхода в интернет — ноды не переключаю"
-    return 0
-  fi
-  { flock -w 60 9; } 2>/dev/null || true
-  before=$(exits_shared_now)
-  now=$(date +%s)
-  for i in "${!nodes[@]}"; do
-    n="${nodes[$i]}"
-    read -r st fails oks since why <<< "$(_exits_hstate "$n")"
-    if [[ "${res[$i]}" == ok ]]; then
-      fails=0; oks=$((oks + 1))
-      if [[ "$st" == down ]] && (( oks >= EXITS_HC_OKS )); then
-        st=up since=$now why=- changed=1
-        _exits_hlog "нода $n снова работает"
-      fi
-    else
-      oks=0; fails=$((fails + 1)) why="${res[$i]}"
-      # Интерфейс пропал — сразу: маршрута через него уже нет
-      if [[ "$st" == up ]] && { (( fails >= EXITS_HC_FAILS )) || [[ "$why" == link ]]; }; then
-        st=down since=$now changed=1
-        _exits_hlog "нода $n: $(exits_why_text "$why") (проверок подряд: $fails)"
-      fi
-    fi
-    _exits_hset "$n" "$st" "$fails" "$oks" "$since" "$why"
-  done
-  (( changed )) || return 0
-  rt_tunnel_on "$EXITS_TABLE" || return 0
-  exits_routing_refresh
-  after=$(exits_shared_now)
-  if [[ "$after" != "$before" ]]; then
-    if [[ -n "$after" ]]; then _exits_hlog "общий выход: ${before:-нет} → $after"
-    elif [[ "$(rt_fail_mode exits)" == block ]]; then _exits_hlog "живых нод нет — клиенты удержаны (режим «блокировать»)"
-    else _exits_hlog "живых нод нет — клиенты идут напрямую"; fi
-  fi
-  return 0
-}
-
-exits_routing_start() {
-  local mode up=() live=() n i net line
-  mode=$(exits_state_get mode); mode="${mode:-all}"
-  # При загрузке интерфейсы нод появляются не сразу
-  for i in $(seq 1 20); do
-    mapfile -t up < <(exits_up_nodes)
-    (( ${#up[@]} == $(exits_nodes | grep -c .) )) && break
-    sleep 0.5
-  done
-  (( ${#up[@]} )) || { echo "ни одна exit-нода не поднята" >&2; return 1; }
-  mapfile -t live < <(exits_live_nodes)
-  net=$(server_net) || return 1
-  rt_release_held "$EXITS_TABLE"
-  exits_rules_clear
-  for n in "${up[@]}"; do rt_fw_up "awg-exit-$n"; done
-  if (( ${#live[@]} )); then _exits_shared_route "$EXITS_TABLE" "${live[@]}" || return 1; fi
-  # Режим «блокировать»: нода упала — клиенты в «недоступно», а не напрямую
-  rt_fail_route "$EXITS_TABLE"
-  # Живых нод нет (сторож признал все упавшими), режим «напрямую» — клиентов не ведём
-  if (( ! ${#live[@]} )) && [[ "$(rt_fail_mode exits)" != block ]]; then
-    echo "живых exit-нод нет — клиенты идут напрямую" >&2
-    return 0
-  fi
-  # Клиенты WG + обфускатора — своим списком, при любом режиме клиентов AWG
-  if [[ -f "$EXITS_PEERS.wgobf" ]]; then
-    while IFS= read -r line; do exits_peer_rule "$line" "${live[*]}"; done < "$EXITS_PEERS.wgobf"
-  fi
-  if [[ "$mode" == all ]]; then
-    ip rule add from "$net" lookup "$EXITS_TABLE" priority "$EXITS_TABLE"
-    return 0
-  fi
-  [[ -f "$EXITS_PEERS" ]] || return 0
-  while IFS= read -r line; do exits_peer_rule "$line" "${live[*]}"; done < "$EXITS_PEERS"
-}
-
-exits_routing_stop() {
-  local n t rules
-  # «Блокировать» и exit-ноды включены — остановка (перезапуск, сбой), а не
-  # выключение: клиенты остаются в своих таблицах, там только «недоступно»
-  if [[ "$(rt_fail_mode exits)" == block ]] && rt_tunnel_on "$EXITS_TABLE"; then
-    rules=$(ip rule show 2>/dev/null)
-    for t in "$EXITS_TABLE" $(seq "$EXITS_TABLE_BASE" "$EXITS_TABLE_MAX"); do
-      [[ "$t" == "$EXITS_TABLE" ]] || grep -qE "lookup $t\$" <<< "$rules" || continue
-      ip route flush table "$t" 2>/dev/null || true
-      ip route replace unreachable default metric 4096 table "$t" 2>/dev/null || true
-    done
-    mkdir -p "$(dirname "$TUNFAIL_LOG")" 2>/dev/null
-    echo "[$(date '+%F %T')] exit-ноды остановлены — клиенты удержаны до их возврата (режим «блокировать»)" >> "$TUNFAIL_LOG" 2>/dev/null
-  else
-    exits_rules_clear
-  fi
-  while IFS= read -r n; do rt_fw_down "awg-exit-$n"; done < <(exits_nodes)
-  return 0
-}
-
-# Точка входа службы маршрутов и сторожа. Один замок: перезапуск маршрутов и
-# проход сторожа не должны переставлять таблицы одновременно.
-exits_routing_run() {
-  exec 9>"$EXITS_LOCK"
-  # Сторож берёт блокировку сам — после проб
-  [[ "${1:-}" == health ]] || flock -w 60 9 || true
-  case "${1:-start}" in
-    stop) exits_routing_stop ;;
-    health) exits_health_run ;;
-    refresh) exits_routing_refresh ;;
-    *) exits_routing_start ;;
-  esac
-}
-
-_exits_write_unit() {
-  emit_script "$EXITS_SCRIPT" 'exits_routing_run "$@"' EXITS_DIR EXITS_STATE EXITS_PEERS EXITS_TABLE \
-    EXITS_TABLE_BASE EXITS_TABLE_MAX EXITS_HEALTH_DIR EXITS_LOCK EXITS_HEALTH_LOG EXITS_HC_FAILS EXITS_HC_OKS \
-    EXITS_HC_TARGETS EXITS_HC_URL exits_nodes exits_up_nodes exits_state_get exits_table_for \
-    exits_rules_clear exits_peer_rule exits_order _exits_hstate _exits_hset exits_node_dead exits_live_nodes \
-    exits_shared_now _exits_shared_route _exits_probe _exits_server_online _exits_hlog exits_why_text \
-    _exits_has_rules exits_routing_refresh exits_health_run \
-    exits_routing_start exits_routing_stop exits_routing_run "${RT_FUNCS[@]}" || return 1
-  write_unit "$EXITS_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — маршруты клиентов через exit-ноды
-After=network-online.target awg-quick@awg0.service
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=$EXITS_SCRIPT start
-ExecStop=$EXITS_SCRIPT stop
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  write_unit "$EXITS_HEALTH_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — сторож exit-нод: выход в интернет через каждую, общий выход на живую
-
-[Service]
-Type=oneshot
-ExecStart=$EXITS_SCRIPT health
-EOF
-  write_unit "$EXITS_HEALTH_TIMER" <<'EOF'
-[Unit]
-Description=AWG Toolza — сторож exit-нод: проверка раз в 30 секунд
-
-[Timer]
-OnBootSec=60
-OnUnitActiveSec=30
-AccuracySec=5
-
-[Install]
-WantedBy=timers.target
-EOF
-}
-
-# Список «выбранных» при переходе в них из режима «все клиенты». all —
-# действие над одним клиентом относительно «все» (exits_client, меню): в
-# списке все клиенты. Иначе («выбранные» кнопкой, exits up peers) — прежний
-# выбор, а если его нет или он пуст (после «никто», сброса сервера) — тоже
-# все: пустой список увёл бы мимо нод вообще всех. В режиме «выбранные»
-# пустой список — сознательное «никто», его не трогаем.
-_exits_seed_peers() {  # [all]
-  mkdir -p "$(dirname "$EXITS_PEERS")"
-  peers_sync "$EXITS_PEERS"
-  if [[ "$(exits_state_get mode)" == peers ]]; then peers_seed "$EXITS_PEERS"; return 0; fi
-  if [[ "${1:-}" == all ]] || ! grep -q . "$EXITS_PEERS" 2>/dev/null; then peers_all "$EXITS_PEERS"; fi
-  return 0
-}
-
-exits_reapply() { exits_is_up && systemctl restart "$EXITS_UNIT" &>/dev/null; return 0; }
-
-# ── Включение / выключение ────────────────────────────────
-exits_up() {  # all|peers
-  local mode="${1:-$(exits_state_get mode)}"
-  mode="${mode:-all}"
-  server_exists || { err "Сначала создай сервер"; return 1; }
-  [[ -n "$(exits_up_nodes)" ]] || { err "Ни одна exit-нода не поднята — добавь или перезапусти ноду"; return 1; }
-  # Список клиентов режима peers — до проверки «уже включено»: иначе при
-  # переключении all → peers на ходу файла нет, и маршруты не получает никто.
-  if [[ "$mode" == peers ]]; then _exits_seed_peers; fi
-  if exits_is_up; then exits_state_set mode "$mode"; exits_reapply; ok "Режим: $mode"; return 0; fi
-  tunnel_guard exits || return 1
-  exits_state_set state active mode "$mode"
-  _exits_write_unit || return 1
-  if ! systemctl enable --now "$EXITS_UNIT" &>/dev/null; then
-    err "Маршрутизация не запустилась:"
-    journalctl -u "$EXITS_UNIT" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
-    exits_down quiet
-    return 1
-  fi
-  systemctl enable --now "$EXITS_HEALTH_TIMER" &>/dev/null || warn "Сторож exit-нод не запустился — автопереключения не будет"
-  if [[ "$mode" == all ]]; then ok "Exit-ноды включены: все клиенты идут через них"
-  else ok "Exit-ноды включены: клиентов в списке — $(grep -c . "$EXITS_PEERS" || true)"; fi
-}
-
-exits_down() {
-  # Состояние — раньше остановки: в режиме «блокировать» ExecStop иначе удержал бы клиентов
-  [[ -f "$EXITS_STATE" ]] && exits_state_set state inactive
-  systemctl disable --now "$EXITS_HEALTH_TIMER" &>/dev/null || true
-  rm -rf "$EXITS_HEALTH_DIR"
-  systemctl disable --now "$EXITS_UNIT" &>/dev/null || true
-  systemctl reset-failed "$EXITS_UNIT" &>/dev/null || true
-  exits_routing_stop
-  [[ "${1:-}" == quiet ]] || ok "Exit-ноды выключены — клиенты идут напрямую"
-}
-
-# ── Ноды ──────────────────────────────────────────────────
-exits_add() {
-  local name c tmp path
-  read_line name "${C}  Имя ноды (латиница/цифры/_, до 6 символов): ${N}"
-  [[ -n "$name" ]] || return 0
-  mktmp tmp || return 1
-  echo -e "  ${C}1)${N} Вставить текст конфига"
-  echo -e "  ${C}2)${N} Путь к файлу .conf"
-  read_choice c "${C}  Выбор [1-2] (Enter = 1): ${N}" 1 2 1
-  if [[ "$c" == 1 ]]; then
-    echo -e "  Вставь клиентский конфиг AWG/WG целиком, затем Enter и Ctrl+D:"
-    cat > "$tmp"
-  else
-    read_line path "${C}  Путь: ${N}"
-    [[ -f "$path" ]] || { err "Файла нет: $path"; return 1; }
-    cat "$path" > "$tmp"
-  fi
-  exits_node_add "$name" "$tmp" || return 1
-  if ask_yes "  Сделать её основным выходом? [Y/n]: " y; then exits_balance single "$name"; else exits_reapply; fi
-}
-
-# exits_node_add ИМЯ ФАЙЛ — поставить ноду из клиентского конфига AWG/WG.
-exits_node_add() {
-  local name="$1" tmp f i
-  [[ "$name" =~ ^[A-Za-z0-9_]{1,6}$ ]] || { err "Имя ноды: латиница, цифры, _, до 6 символов"; return 1; }
-  f="$EXITS_DIR/awg-exit-$name.conf"
-  [[ -f "$f" ]] && { err "Нода $name уже есть"; return 1; }
-  [[ -s "$2" ]] || { err "Пустой конфиг"; return 1; }
-  mktmp tmp || return 1
-  cat "$2" > "$tmp"
-  grep -qiE '^\s*\[Interface\]' "$tmp" || { err "Нет секции [Interface]"; return 1; }
-  grep -qiE '^\s*Endpoint\s*=' "$tmp" || { err "Нет Endpoint — это не клиентский конфиг"; return 1; }
-  # Table = off (иначе через ноду уйдёт весь сервер) и без DNS (awg-quick
-  # переписал бы resolv.conf сервера или упал без resolvconf)
-  py exit-conf-fix "$tmp" && grep -qiE '^\s*Table\s*=\s*off' "$tmp" \
-    || { err "Не удалось подготовить конфиг — ноду не ставлю"; return 1; }
-  install -m 600 "$tmp" "$f"
-  systemctl enable --now "awg-quick@awg-exit-$name" &>/dev/null || true
-  for i in $(seq 1 10); do ip link show "awg-exit-$name" &>/dev/null && break; sleep 0.5; done
-  if ! ip link show "awg-exit-$name" &>/dev/null; then
-    err "Нода не поднялась:"
-    journalctl -u "awg-quick@awg-exit-$name" -n 10 --no-pager 2>/dev/null | sed 's/^/    /'
-    systemctl disable --now "awg-quick@awg-exit-$name" &>/dev/null || true
-    rm -f "$f"
-    return 1
-  fi
-  ok "Нода $name поднята"
-}
-
-_exits_node_line() {  # нода → строка статуса
-  local n="$1" dev="awg-exit-$1" hs now ago rx tx st since why
-  if exits_node_dead "$n"; then
-    read -r st _ _ since why <<< "$(_exits_hstate "$n")"
-    echo -e "${R}▲ не отвечает с $(date -d "@$since" '+%d.%m %H:%M' 2>/dev/null)${N} ${D}— $(exits_why_text "$why"), выпала из общего выхода${N}"
-    return
-  fi
-  if ! ip link show "$dev" &>/dev/null; then echo -e "${R}○ лежит${N}"; return; fi
-  hs=$(awg show "$dev" latest-handshakes 2>/dev/null | awk '{print $2; exit}')
-  now=$(date +%s)
-  read -r rx tx < <(awg show "$dev" transfer 2>/dev/null | awk '{print $2, $3; exit}')
-  if [[ -z "$hs" || "$hs" == 0 ]]; then echo -e "${Y}● поднята, рукопожатия нет${N}"
-  else
-    ago=$(( now - hs ))
-    if (( ago < 180 )); then echo -e "${G}● связь $(fmt_duration "$ago") назад${N} ${D}↓$(fmt_bytes "${rx:-0}") ↑$(fmt_bytes "${tx:-0}")${N}"
-    else echo -e "${Y}● последнее рукопожатие $(fmt_duration "$ago") назад${N}"; fi
-  fi
-}
-
-exits_list() {  # [fast] — без проверки выхода в интернет через ноды
-  local nodes=() n ip sample
-  mapfile -t nodes < <(exits_nodes)
-  (( ${#nodes[@]} )) || { info "Нод нет"; return 0; }
-  for n in "${nodes[@]}"; do
-    echo -e "  ${W}$n${N}  $(_exits_node_line "$n")"
-    if [[ "${1:-}" != fast ]] && ip link show "awg-exit-$n" &>/dev/null; then
-      ip=$(iface_egress_ip "awg-exit-$n" 5)
-      if [[ -n "$ip" ]]; then echo -e "      выход в интернет: ${G}$ip${N}"; else echo -e "      ${R}выхода в интернет нет${N}"; fi
-    fi
-  done
-  if exits_is_up; then
-    sample=$(clients_name_ip | head -1 | cut -d'|' -f2)
-    [[ -n "$sample" ]] && echo -e "  ${D}Маршрут клиента $sample: $(ip route get 1.1.1.1 from "$sample" iif "$AWG_IF" 2>/dev/null | head -1)${N}"
-  fi
-}
-
-exits_delete() {
-  local nodes=() c n
-  mapfile -t nodes < <(exits_nodes)
-  (( ${#nodes[@]} )) || { info "Нод нет"; return 0; }
-  for c in "${!nodes[@]}"; do echo -e "  ${C}$((c + 1)))${N} ${nodes[$c]}"; done
-  read_choice c "${C}  Удалить ноду (0 — отмена): ${N}" 0 "${#nodes[@]}" 0
-  (( c )) || return 0
-  n="${nodes[$((c - 1))]}"
-  ask_yes "  Удалить ноду $n? [y/N]: " n || return 0
-  exits_node_del "$n"
-}
-
-exits_node_del() {  # имя
-  local n="$1" f
-  [[ -f "$EXITS_DIR/awg-exit-$n.conf" ]] || { err "Ноды $n нет"; return 1; }
-  exits_is_up && exits_routing_stop
-  systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true
-  rm -f "$EXITS_DIR/awg-exit-$n.conf" "$EXITS_HEALTH_DIR/$n"
-  # Клиенты этой ноды переходят на общий выход
-  for f in "$EXITS_PEERS" "$EXITS_PEERS.wgobf"; do [[ -f "$f" ]] && sed -i "s/|$n\$//" "$f"; done
-  [[ "$(exits_state_get single_exit)" == "$n" ]] && exits_state_set single_exit ""
-  ok "Нода $n удалена"
-  if exits_is_up; then
-    if [[ -n "$(exits_up_nodes)" ]]; then exits_reapply; else warn "Нод не осталось"; exits_down; fi
-  fi
-}
-
-exits_balancer_menu() {
-  local up=() c i
-  mapfile -t up < <(exits_up_nodes)
-  (( ${#up[@]} )) || { warn "Ни одна нода не поднята"; return 0; }
-  echo -e "  Сейчас: ${W}$(exits_state_get balancer)${N} $(exits_state_get single_exit)"
-  echo -e "  ${C}1)${N} Одна нода"
-  if (( ${#up[@]} > 1 )); then echo -e "  ${C}2)${N} ECMP ${D}— все поднятые ноды${N}"
-  else echo -e "  ${D}2) ECMP — нужны две поднятые ноды${N}"; fi
-  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 2 0
-  case "$c" in
-    1) for i in "${!up[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${up[$i]}"; done
-       read_choice i "${C}  Нода: ${N}" 1 "${#up[@]}"
-       exits_balance single "${up[$((i - 1))]}" ;;
-    2) (( ${#up[@]} > 1 )) && exits_balance ecmp ;;
-  esac
-  return 0
-}
-
-# Порядок общего выхода: первая — основная, дальше запасные. Меняется на ходу,
-# без перезапуска маршрутов.
-exits_set_order() {  # нода...
-  local n seen=" " list=()
-  (( $# )) || { err "Порядок: нода [нода...]"; return 1; }
-  for n in "$@"; do
-    [[ -f "$EXITS_DIR/awg-exit-$n.conf" ]] || { err "Ноды $n нет"; return 1; }
-    [[ "$seen" == *" $n "* ]] && continue
-    seen+="$n "
-    list+=("$n")
-  done
-  exits_state_set single_exit "${list[0]}" order "$(IFS=,; echo "${list[*]:1}")"
-  ok "Порядок общего выхода: $(exits_order | paste -sd' ' | sed 's/ / → /g')"
-  if exits_is_up; then "$EXITS_SCRIPT" refresh || true; fi
-}
-
-# exits_balance single НОДА | ecmp
-exits_balance() {
-  case "$1" in
-    single) [[ -f "$EXITS_DIR/awg-exit-${2:-}.conf" ]] || { err "Ноды ${2:-?} нет"; return 1; }
-            exits_state_set balancer single single_exit "$2" ;;
-    ecmp) (( $(exits_up_nodes | grep -c . || true) > 1 )) || { err "Для ECMP нужны две поднятые ноды"; return 1; }
-          exits_state_set balancer ecmp ;;
-    *) err "Балансировка: single НОДА | ecmp"; return 1 ;;
-  esac
-  ok "Балансировка: $1${2:+ $2}"
-  exits_reapply
-}
-
-# Клиент и exit-ноды: exits_client ИМЯ off|shared|НОДА. Переводит в выборочный режим.
-# exits_client ИМЯ|all|none off|shared|НОДА — выход клиента; all — все клиенты
-# через ноды (у кого своя нода, она остаётся), none — никто: все напрямую.
-# Режим при этом — «выбранные клиенты»; маршруты перезапускаются один раз.
-# Массовая форма — только без второго аргумента: клиент может называться
-# «all» или «none», и «exits client all off» — про него, а не про всех.
-exits_client() {
-  local ip
-  if [[ ( "$1" == all || "$1" == none ) && -z "${2:-}" ]]; then
-    mkdir -p "$(dirname "$EXITS_PEERS")"
-    peers_sync "$EXITS_PEERS"
-    if [[ "$1" == all ]]; then
-      peers_all "$EXITS_PEERS"
-    else
-      : > "$EXITS_PEERS"
-    fi
-    exits_state_set mode peers
-    exits_reapply
-    ok "Через exit-ноды: $(grep -c . "$EXITS_PEERS" || true) из $(clients_name_ip | grep -c . || true)"
-    return 0
-  fi
-  ip=$(clients_name_ip | awk -F'|' -v n="$1" '$1 == n {print $2; exit}')
-  [[ -n "$ip" ]] || { err "Клиента $1 нет"; return 1; }
-  # Из «все клиенты» в «выбранные»: список — все клиенты (свои ноды остаются),
-  # а не то, что лежало в файле. После «никто» или сброса сервера он пуст, и
-  # «alice — напрямую» уводило мимо нод вообще всех.
-  if [[ "$(exits_state_get mode)" != peers ]]; then
-    _exits_seed_peers all
-    exits_state_set mode peers
-  fi
-  case "$2" in
-    off) peers_del "$EXITS_PEERS" "$ip" ;;
-    shared) peers_add "$EXITS_PEERS" "$ip" ;;
-    *) [[ -f "$EXITS_DIR/awg-exit-$2.conf" ]] || { err "Ноды $2 нет"; return 1; }
-       peers_add "$EXITS_PEERS" "$ip" "$ip|$2" ;;
-  esac
-  exits_reapply
-  ok "$1: ${2/shared/общий выход}"
-}
-
-# exits_mode all|peers — кого вести через ноды, не включая и не выключая их
-exits_mode() {
-  [[ "${1:-}" == all || "${1:-}" == peers ]] || { err "Режим: all | peers"; return 1; }
-  if [[ "$1" == peers ]]; then _exits_seed_peers; fi
-  exits_state_set mode "$1"
-  exits_reapply
-  if [[ "$1" == all ]]; then ok "Через exit-ноды — все клиенты"
-  else ok "Через exit-ноды — выбранные: $(grep -c . "$EXITS_PEERS" || true)"; fi
-}
-
-exits_toggle() {
-  local c
-  if exits_is_up; then exits_down; return; fi
-  echo -e "  ${C}1)${N} Все клиенты"
-  echo -e "  ${C}2)${N} Выборочно"
-  read_choice c "${C}  Кого вести через exit-ноды [1-2] (Enter = 1): ${N}" 1 2 1
-  if [[ "$c" == 1 ]]; then exits_up all; else exits_up peers; fi
-}
-
-# ── Клиенты ───────────────────────────────────────────────
-_exits_peer_node() { grep -E "^${1//./\\.}\|" "$EXITS_PEERS" 2>/dev/null | head -1 | cut -d'|' -f2; }
-
-_exits_assign() {  # ip имя
-  local nodes=() i c cur
-  mapfile -t nodes < <(exits_nodes)
-  (( ${#nodes[@]} > 1 )) || { info "Нода одна — назначать нечего"; return 0; }
-  cur=$(_exits_peer_node "$1")
-  echo -e "  Клиент ${W}$2${N}: ${cur:+нода $cur}${cur:-общий выход}"
-  for i in "${!nodes[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${nodes[$i]}"; done
-  echo -e "  ${C}$(( ${#nodes[@]} + 1 )))${N} общий выход"
-  read_choice c "${C}  Выбор (0 — отмена): ${N}" 0 $(( ${#nodes[@]} + 1 )) 0
-  (( c )) || return 0
-  if (( c > ${#nodes[@]} )); then peers_add "$EXITS_PEERS" "$1"
-  else peers_add "$EXITS_PEERS" "$1" "$1|${nodes[$((c - 1))]}"; fi
-}
-
-exits_peers_menu() {
-  local rows=() i c name ip node sel
-  # Выбор клиентов имеет смысл только в режиме «выборочно»
-  if [[ "$(exits_state_get mode)" != peers ]]; then
-    info "Сейчас через exit-ноды идут все клиенты — переключаю на выборочный режим"
-    _exits_seed_peers all
-    exits_state_set mode peers
-    exits_reapply
-  fi
-  while true; do
-    peers_sync "$EXITS_PEERS"
-    mapfile -t rows < <(clients_name_ip)
-    (( ${#rows[@]} )) || { warn "Клиентов нет"; return 0; }
-    echo ""
-    hdr "Клиенты через exit-ноды"
-    for i in "${!rows[@]}"; do
-      name="${rows[$i]%%|*}"; ip="${rows[$i]#*|}"
-      if peers_has "$EXITS_PEERS" "$ip"; then
-        node=$(_exits_peer_node "$ip")
-        echo -e "  ${G}$((i + 1)))${N} $name ${D}$ip${N}  ${C}${node:+нода $node}${node:-общий выход}${N}"
-      else
-        echo -e "  ${D}$((i + 1))) $name $ip  напрямую${N}"
-      fi
-    done
-    echo -e "  ${C}e)${N} Назначить ноду"
-    echo -e "  ${C}a)${N} Все через exit-ноды"
-    echo -e "  ${C}n)${N} Все напрямую"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Номер — вкл/выкл: ${N}" 0 "${#rows[@]}" 0 "e|a|n"
-    case "$c" in
-      0) return 0 ;;
-      a) peers_all "$EXITS_PEERS" ;;          # свои ноды клиентов остаются
-      n) : > "$EXITS_PEERS" ;;
-      e) read_choice sel "${C}  Номер клиента: ${N}" 1 "${#rows[@]}"
-         _exits_assign "${rows[$((sel - 1))]#*|}" "${rows[$((sel - 1))]%%|*}" ;;
-      *) ip="${rows[$((c - 1))]#*|}"
-         if peers_has "$EXITS_PEERS" "$ip"; then peers_del "$EXITS_PEERS" "$ip"; else peers_add "$EXITS_PEERS" "$ip"; fi ;;
-    esac
-    exits_reapply
-  done
-}
-
-exits_status() {
-  local mode bal n now
-  n=$(exits_nodes | grep -c . || true)
-  echo -e "  Ноды      : ${W}$n${N} (поднято $(exits_up_nodes | grep -c . || true))"
-  if exits_is_up; then
-    mode=$(exits_state_get mode); bal=$(exits_state_get balancer)
-    echo -e "  Маршруты  : ${G}● включены${N} — $([[ "$mode" == peers ]] && echo "выборочно, $(n=$(grep -c . "$EXITS_PEERS" 2>/dev/null); echo "${n:-0}") кл." || echo "все клиенты")"
-    if [[ "$bal" == ecmp ]]; then echo -e "  Балансир  : ECMP"
-    else echo -e "  Балансир  : одна нода, по порядку: $(exits_order | paste -sd' ' | sed 's/ / → /g')"; fi
-    now=$(exits_shared_now)
-    if [[ -n "$now" ]]; then echo -e "  Общий выход: ${G}${now//+/ + }${N}"
-    else echo -e "  Общий выход: ${R}живых нод нет${N} — клиенты $([[ "$(rt_fail_mode exits)" == block ]] && echo "удержаны («блокировать»)" || echo "идут напрямую")"; fi
-    if unit_active "$EXITS_HEALTH_TIMER"; then echo -e "  Сторож    : ${G}●${N} проверка раз в 30 с — упавшая нода выпадает, вернувшаяся возвращается"
-    else echo -e "  Сторож    : ${Y}○ не запущен${N} — автопереключения нет"; fi
-  elif unit_enabled "$EXITS_UNIT"; then
-    echo -e "  Маршруты  : ${R}▲ служба не запущена${N} — journalctl -u $EXITS_UNIT"
-  else
-    echo -e "  Маршруты  : ${D}○ выключены${N}"
-  fi
-}
-
-do_exits_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "AWG exit-ноды"
-    exits_status
-    echo ""
-    echo -e "  ${C}1)${N} Добавить ноду"
-    echo -e "  ${C}2)${N} Список и проверка"
-    echo -e "  ${C}3)${N} Удалить ноду"
-    echo -e "  ${C}4)${N} Вкл/выкл маршруты"
-    echo -e "  ${C}5)${N} Балансировка"
-    echo -e "  ${C}6)${N} Клиенты"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
-    case "$c" in
-      1) exits_add || true ;;
-      2) exits_list ;;
-      3) exits_delete || true ;;
-      4) exits_toggle || true ;;
-      5) exits_balancer_menu || true ;;
-      6) exits_peers_menu; continue ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
+  echo -e "${W}$(cert_get name)${N} ${D}($k, до $(date -d "@${exp:-0}" '+%d.%m %H:%M'))${N}"
 }
 
 # ═════ backup ═════
@@ -14648,2609 +14781,6 @@ do_web_menu() {
   done
 }
 
-# ═════ rublock ═════
-# РФ мимо VPN: клиенты VPN (awg0 и WG + обфускатор) не ходят через сервер в
-# сети России. Российские сайты и приложения на телефоне с VPN не видят адрес
-# сервера и не могут сдать его как VPN — нужно зарубежному серверу. Российские
-# сервисы у клиентов через VPN не откроются — их пускают мимо туннеля
-# (раздельное туннелирование в приложении VPN). Противоположно «РФ напрямую»:
-# включено может быть что-то одно.
-#
-# Как устроено: набор ipset сетей России (список и проверка — те же, что у «РФ
-# напрямую»), пакеты клиентов к ним помечаются в mangle PREROUTING, а правило
-# ip rule «prohibit» с приоритетом 85 — раньше «РФ напрямую» (90) и туннелей
-# (100-249) — отвечает отказом (ICMP «запрещено»): соединение у клиента сразу
-# обрывается, а не висит до таймаута, как при DROP. Частоту ICMP ядро
-# ограничивает (на клиента ~1 в секунду после запаса) — при шквале соединений
-# часть получит отказ через 1-3 с повторов; системный лимит не трогаем.
-# Правила маршрутизации от порядка в FORWARD не зависят. Свой трафик сервера и
-# пакеты к его адресам не трогаются.
-#
-# Служба ставит набор и правила при загрузке, таймер раз в час лечит их, раз в
-# сутки обновляет список. Без сети — на сохранённом.
-
-_rublock_get() { sed -n "s/^$1=//p" "$RUBLOCK_CONF" 2>/dev/null | tail -1; }
-
-_rublock_set() {  # КЛЮЧ ЗНАЧЕНИЕ
-  local v="${2//[$'\n\r']/ }"
-  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
-  { grep -v "^$1=" "$RUBLOCK_CONF" 2>/dev/null; printf '%s=%s\n' "$1" "$v"; } | write_file "$RUBLOCK_CONF" 600
-}
-
-_rublock_log() { mkdir -p "$(dirname "$RUBLOCK_LOG")"; echo "[$(date '+%F %T')] $*" >> "$RUBLOCK_LOG"; }
-
-_rublock_fail() { _rublock_set ERROR "$1"; _rublock_log "$1"; return 1; }
-
-rublock_on() { [[ "$(_rublock_get ON)" == 1 ]]; }
-
-# Скачать список РФ: по очереди из источников «РФ напрямую», первый прошедший
-# ту же проверку. Не прошёл — остаётся прежний.
-_rublock_fetch() {
-  local tmp src lbl n s4 why="" keep="оставлен прежний список"
-  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
-  [[ -s "$RUBLOCK_DIR/ru.list" ]] || keep="список не принят"
-  tmp=$(mktemp "$RUBLOCK_DIR/.dl.XXXXXX") || return 1
-  for src in $RUDIRECT_SRCS; do
-    lbl="${src#https://}"
-    if [[ "$lbl" == raw.githubusercontent.com/* ]]; then lbl="${lbl#*/}"; lbl="${lbl%%/*}"
-    else lbl="${lbl%%/*}"; lbl="${lbl#www.}"; fi
-    if ! curl -fsS --proto '=https' --max-time 60 --max-filesize 5000000 -o "$tmp" "$src" 2>/dev/null; then
-      _rublock_log "${src#https://}: не скачался"; why+="${why:+; }$lbl: не скачался"; continue
-    fi
-    read -r n s4 _ < <(_antiscan_parse 4 < "$tmp" | _antiscan_span)
-    if (( n < RUDIRECT_MIN || n > 100000 || s4 < RUDIRECT_MINADDR || s4 > RUDIRECT_MAX4 )); then
-      _rublock_log "${src#https://}: $n сетей, $s4 адресов — не похоже на список РФ"
-      why+="${why:+; }$lbl: $n сетей, $s4 адресов — не похоже на список РФ"; continue
-    fi
-    chmod 600 "$tmp" && mv -f "$tmp" "$RUBLOCK_DIR/ru.list" || return 1
-    _rublock_set ERROR ""
-    _rublock_set UPDATED "$(date +%s)"
-    _rublock_set SRC "$lbl"
-    _rublock_log "список РФ: $n сетей, $s4 адресов (${src#https://})"
-    return 0
-  done
-  rm -f "$tmp"
-  _rublock_fail "список РФ не получен (${why:-нет источников}) — $keep"
-}
-
-_rublock_rule() {  # интерфейс → RUBLOCK_RULE
-  RUBLOCK_RULE=(-i "$1" -m set --match-set "$RUBLOCK_SET" dst -m addrtype ! --dst-type LOCAL
-                -m comment --comment "$RUBLOCK_TAG" -j MARK --set-xmark "$RUBLOCK_MARK")
-}
-
-# Без «ip rule show | grep -q»: при pipefail ранний выход grep — SIGPIPE у ip
-_rublock_ip_rule_on() { [[ "$(ip rule show 2>/dev/null)" == *"fwmark ${RUBLOCK_MARK} prohibit"* ]]; }
-
-_rublock_rules_up() {
-  local dev
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
-    _rublock_rule "$dev"
-    iptables -t mangle -C PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null \
-      || iptables -t mangle -I PREROUTING 1 "${RUBLOCK_RULE[@]}" || return 1
-  done
-  _rublock_ip_rule_on || ip rule add fwmark "$RUBLOCK_MARK" prohibit priority "$RUBLOCK_PRIO" || return 1
-  ip route flush cache 2>/dev/null || true
-}
-
-_rublock_rules_down() {
-  local dev guard
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
-    _rublock_rule "$dev"; guard=0
-    while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null; do :; done
-  done
-  guard=0
-  while (( guard++ < 32 )) && ip rule del fwmark "$RUBLOCK_MARK" prohibit priority "$RUBLOCK_PRIO" 2>/dev/null; do :; done
-  return 0
-}
-
-# Правила на месте: набор, метки для awg0 и wgobf0, правило «prohibit»
-rublock_rules_ok() {
-  local dev
-  ipset list -n "$RUBLOCK_SET" &>/dev/null || return 1
-  for dev in "$AWG_IF" "$WGOBF_IF"; do
-    _rublock_rule "$dev"
-    iptables -t mangle -C PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null || return 1
-  done
-  _rublock_ip_rule_on
-}
-
-# Собрать набор из сохранённого списка и поставить правила.
-_rublock_apply() {
-  local d n rc=0
-  # Выключили, пока качался список, — правила обратно не ставить
-  [[ "$(_rublock_get ON)" == 1 ]] || { rublock_down; return 0; }
-  [[ -s "$RUBLOCK_DIR/ru.list" ]] || { _rublock_log "нечего применять: список РФ ещё не скачан"; return 3; }
-  d=$(mktemp -d "$RUBLOCK_DIR/.apply.XXXXXX") || return 1
-  _antiscan_parse 4 < "$RUBLOCK_DIR/ru.list" | sort -u > "$d/v4"
-  : > "$d/none"
-  if ! n=$(_antiscan_load "$RUBLOCK_SET" inet "$d/v4" "$d/none"); then
-    _rublock_log "ipset: набор не загрузился"; rc=5
-  elif ! _rublock_rules_up; then
-    _rublock_log "iptables или ip rule: правило не поставилось"; rc=5
-  else
-    _rublock_set ENTRIES "$n"
-    _rublock_log "применено: сетей РФ $n"
-  fi
-  rm -rf "$d"
-  return "$rc"
-}
-
-rublock_down() {
-  local s
-  _rublock_rules_down
-  command -v ipset &>/dev/null || return 0
-  for s in "$RUBLOCK_SET" "$RUBLOCK_SET-new"; do ipset destroy "$s" 2>/dev/null || true; done
-  ip route flush cache 2>/dev/null || true
-  return 0
-}
-
-# Точка входа службы и таймера (и awg2): apply | update | heal | off.
-rublock_run() {
-  local mode="${1:-heal}" rc=0 upd
-  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
-  exec 9>"$RUBLOCK_DIR/.lock"
-  flock -w 180 9 || { _rublock_log "$mode: занято другой операцией"; return 75; }
-  if [[ "$mode" == off || "$(_rublock_get ON)" != 1 ]]; then
-    rublock_down
-    return 0
-  fi
-  case "$mode" in
-    update) _rublock_fetch || true; _rublock_apply || rc=$? ;;
-    apply) _rublock_apply || rc=$? ;;
-    heal)
-      touch "$RUBLOCK_DIR/heal"
-      upd=$(_rublock_get UPDATED)
-      if (( $(date +%s) - ${upd:-0} > 86400 )); then
-        _rublock_fetch || true
-        _rublock_apply || rc=$?
-      elif ! rublock_rules_ok; then
-        _rublock_log "правило пропало — применяю заново"
-        _rublock_apply || rc=$?
-      fi ;;
-    *) echo "использование: ${0##*/} apply|update|heal|off" >&2; return 2 ;;
-  esac
-  return "$rc"
-}
-
-# ── Установка ─────────────────────────────────────────────
-_rublock_emit() {
-  emit_script "$RUBLOCK_SCRIPT" 'rublock_run "$@"' \
-    RUBLOCK_DIR RUBLOCK_CONF RUBLOCK_LOG RUBLOCK_SET RUBLOCK_TAG RUBLOCK_MARK RUBLOCK_PRIO \
-    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 AWG_IF WGOBF_IF \
-    write_file _rublock_get _rublock_set _rublock_log _rublock_fail _antiscan_parse _antiscan_span _antiscan_load \
-    _rublock_fetch _rublock_rule _rublock_ip_rule_on _rublock_rules_up _rublock_rules_down rublock_rules_ok \
-    _rublock_apply rublock_down rublock_run || return 1
-  write_unit "$RUBLOCK_UNIT" <<EOF
-[Unit]
-Description=AWG Toolza — РФ мимо VPN: клиенты не ходят через сервер в сети России
-DefaultDependencies=no
-Wants=network-pre.target local-fs.target
-After=local-fs.target systemd-modules-load.service
-Before=network-pre.target ufw.service netfilter-persistent.service
-
-[Service]
-Type=oneshot
-RemainAfterExit=yes
-ExecStart=$RUBLOCK_SCRIPT apply
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  write_unit "${RUBLOCK_TIMER%.timer}.service" <<EOF
-[Unit]
-Description=AWG Toolza — РФ мимо VPN: правила на месте, список раз в сутки
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=oneshot
-ExecStart=$RUBLOCK_SCRIPT heal
-EOF
-  write_unit "$RUBLOCK_TIMER" <<'EOF'
-[Unit]
-Description=AWG Toolza — РФ мимо VPN: проверка раз в час
-
-[Timer]
-OnBootSec=120
-OnUnitActiveSec=3600
-RandomizedDelaySec=300
-
-[Install]
-WantedBy=timers.target
-EOF
-}
-
-# Сервер в России: российские сайты и так видят российский адрес — режим не нужен
-_rublock_home_text() {
-  echo "Сервер в России: российские сайты и так видят российский адрес. «РФ мимо VPN» нужен зарубежному серверу; серверу в России — «РФ напрямую»"
-}
-
-rublock_enable() {
-  local rc=0
-  server_exists || { err "Сервер не создан"; return 1; }
-  if rudirect_on; then
-    err "Включено «РФ напрямую» — это противоположный режим: там сети России идут мимо туннеля прямо с сервера. Сначала выключи его"
-    return 1
-  fi
-  # Список сетей России — только IPv4: с IPv6 в туннеле клиенты ходили бы туда через сервер
-  if wgobf_installed && [[ "$(wgobf_get IPV6)" == 1 ]]; then
-    err "У WG + обфускатора включён IPv6 в туннеле, а «РФ мимо VPN» работает только для IPv4. Сначала выключи IPv6 (Обфускатор → Настройки)"
-    return 1
-  fi
-  need_cmds ipset:ipset flock:util-linux || return 1
-  _rublock_set ON 1
-  _rublock_emit || { _rublock_set ON 0; err "Не удалось записать службу"; return 1; }
-  info "Скачиваю и проверяю список сетей России..."
-  "$RUBLOCK_SCRIPT" update || rc=$?
-  if (( rc )); then
-    _rublock_set ON 0
-    "$RUBLOCK_SCRIPT" off &>/dev/null || true
-    case $rc in
-      3) err "Список сетей России не получен: $(_rublock_get ERROR)" ;;
-      75) err "Занято другой операцией — повтори через минуту" ;;
-      *) err "Не удалось поставить правила (код $rc) — журнал: $RUBLOCK_LOG" ;;
-    esac
-    return 1
-  fi
-  systemctl enable "$RUBLOCK_UNIT" &>/dev/null || true
-  systemctl enable --now "$RUBLOCK_TIMER" &>/dev/null || true
-  log_info "РФ мимо VPN: включено"
-  ok "РФ мимо VPN включено: $(rublock_summary)"
-  [[ "$(server_country)" == RU ]] && warn "$(_rublock_home_text)"
-  [[ -n "$(_rublock_get ERROR)" ]] && warn "$(_rublock_get ERROR)"
-  return 0
-}
-
-rublock_disable() {
-  local held=0
-  _rublock_set ON 0
-  remove_unit "$RUBLOCK_TIMER" "${RUBLOCK_TIMER%.timer}.service" "$RUBLOCK_UNIT"
-  # Замок прохода таймера: проход, уже увидевший ON=1, иначе поставил бы правила
-  # обратно после нас. Не дольше 20 с — качающий проход сам увидит ON=0
-  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
-  exec 9>"$RUBLOCK_DIR/.lock"
-  flock -w 20 9 && held=1
-  rublock_down
-  (( held )) || _rublock_log "выключение: замок занят дольше 20 с — снято без него"
-  exec 9>&-
-  log_info "РФ мимо VPN: выключено"
-  ok "Сети России снова доступны клиентам через VPN — правила и набор сняты"
-}
-
-rublock_update() {
-  rublock_on || { err "РФ мимо VPN — выключено"; return 1; }
-  _rublock_emit || return 1
-  "$RUBLOCK_SCRIPT" update || { err "Не удалось применить список — журнал: $RUBLOCK_LOG"; return 1; }
-  if [[ -n "$(_rublock_get ERROR)" ]]; then warn "$(_rublock_get ERROR)"; fi
-  ok "Список обновлён: $(rublock_summary)"
-}
-
-# Отказано пакетам в сети России с установки правил (перезагрузка сбрасывает)
-rublock_blocked() {
-  iptables-save -c -t mangle 2>/dev/null \
-    | awk -v tag="$RUBLOCK_TAG" 'index($0, "--comment " tag) && /^\[/ {
-        split(substr($1, 2), c, ":"); n += c[1] } END { printf "%.0f\n", n }'
-}
-
-rublock_summary() { echo "сетей России $(_rublock_get ENTRIES || true)"; }
-
-# ── Меню ──────────────────────────────────────────────────
-_rublock_show() {
-  local upd err
-  hdr "РФ мимо VPN"
-  echo -e "  ${D}Клиенты VPN не ходят через сервер в сети России. Российские сайты и приложения"
-  echo -e "  не видят адрес сервера и не могут сдать его как VPN — для зарубежного сервера."
-  echo -e "  Российские сервисы у клиентов через VPN сразу получат отказ — в приложении VPN"
-  echo -e "  их пускают мимо туннеля.${N}"
-  echo ""
-  if rublock_on; then
-    if rublock_rules_ok; then echo -e "  Состояние : ${G}● включено${N} — $(rublock_summary)"
-    else echo -e "  Состояние : ${Y}▲ включено, правило не на месте${N} — вернёт таймер или «Обновить список»"; fi
-    echo -e "  Отказано  : ${W}$(rublock_blocked)${N} ${D}пакетов в сети России (сбрасывается при перезагрузке)${N}"
-    [[ "$(server_country)" == RU ]] && echo -e "  ${Y}▲ $(_rublock_home_text)${N}"
-  else
-    echo -e "  Состояние : ${D}○ выключено${N}"
-    rudirect_on && echo -e "  ${D}Сейчас включено «РФ напрямую» — противоположный режим${N}"
-  fi
-  upd=$(_rublock_get UPDATED)
-  [[ -n "$upd" ]] && echo -e "  Список    : обновлён $(date -d "@$upd" '+%d.%m.%Y %H:%M' 2>/dev/null)"
-  err=$(_rublock_get ERROR)
-  [[ -n "$err" ]] && echo -e "  ${Y}▲ $err${N}"
-  return 0
-}
-
-do_rublock_menu() {
-  local c
-  while true; do
-    echo ""
-    _rublock_show
-    echo ""
-    if rublock_on; then echo -e "  ${C}1)${N} Выключить"; else echo -e "  ${C}1)${N} Включить"; fi
-    echo -e "  ${C}2)${N} Обновить список сейчас"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
-    case "$c" in
-      1) if rublock_on; then rublock_disable
-         else
-           echo -e "  ${Y}Российские сайты и приложения у клиентов через VPN перестанут открываться —"
-           echo -e "  в приложении VPN их надо пустить мимо туннеля.${N}"
-           ask_yes "  Включить? [y/N]: " n && { rublock_enable || true; }
-         fi ;;
-      2) rublock_update || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# Таймер молчит дольше трёх часов (сброшен, заглох) — перезапустить
-rublock_watchdog() {
-  local age
-  rublock_on || return 0
-  [[ -f "$RUBLOCK_DIR/heal" ]] || return 0
-  age=$(( $(date +%s) - $(stat -c %Y "$RUBLOCK_DIR/heal" 2>/dev/null || echo 0) ))
-  (( age < 10800 )) && return 0
-  touch "$RUBLOCK_DIR/heal"
-  timer_heal "$RUBLOCK_TIMER"
-  systemctl start --no-block "${RUBLOCK_TIMER%.timer}.service" &>/dev/null || true
-}
-
-rublock_remove() {
-  remove_unit "$RUBLOCK_TIMER" "${RUBLOCK_TIMER%.timer}.service" "$RUBLOCK_UNIT"
-  rublock_down
-  rm -rf "$RUBLOCK_DIR" "$RUBLOCK_SCRIPT" "$RUBLOCK_LOG"
-}
-
-# ═════ uninstall ═════
-# Очистка клиентов и полное удаление.
-
-do_clean_clients() {
-  local n
-  server_exists || { err "Сервер не создан"; return 1; }
-  n=$(grep -c '^\[Peer\]' "$SERVER_CONF" || true)
-  (( n )) || { info "Клиентов нет"; return 0; }
-  warn "Будут удалены все клиенты ($n) и их конфиги в $CLIENT_DIR"
-  read_confirm "${R}  Подтверди (введи yes): ${N}" || return 0
-  clients_clean
-}
-
-clients_clean() {
-  local n
-  server_exists || { err "Сервер не создан"; return 1; }
-  n=$(grep -c '^\[Peer\]' "$SERVER_CONF" || true)
-  auto_backup clean || warn "Авто-бэкап не удался"
-  py peers-clear "$SERVER_CONF" || { err "Конфиг не изменён"; return 1; }
-  rm -f "$CLIENT_DIR"/*_awg[23].conf
-  : > "$WARP_PEERS" 2>/dev/null || true
-  [[ -f "$XRAY_PEERS" ]] && : > "$XRAY_PEERS"
-  [[ -f "$EXITS_PEERS" ]] && : > "$EXITS_PEERS"
-  server_apply
-  ok "Клиенты удалены: $n"
-  log_info "удалены все клиенты ($n)"
-}
-
-# Все туннели: службы, правила и настройки. Бэкап делается до вызова.
-tunnels_remove_all() {
-  local n
-  # «Блокировать» — раньше сброса: туннелей не будет, держать клиентов незачем.
-  # «РФ напрямую» без туннелей ничего не делает — уходит вместе с ними
-  tunfail_remove
-  tunnels_panic_reset quiet
-  rudirect_remove
-  for n in $(exits_nodes); do systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true; done
-  remove_unit awg-warp.service awg-usque.service awg-warp-healthcheck.timer awg-warp-healthcheck.service \
-    "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
-    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service
-  cascade_uninstall quiet
-  if [[ -f "$DNS_PROXY_STATE" ]]; then
-    dns_rules_down
-    ufw_delete_matching "$DNS_TAG"
-    systemctl disable --now dnscrypt-proxy.service dnscrypt-proxy.socket &>/dev/null || true
-    [[ -f "$DNS_PROXY_BACKUP_CONF" ]] && cp -a "$DNS_PROXY_BACKUP_CONF" "$DNS_PROXY_CONF"
-    sysctl -qw net.ipv4.conf.all.route_localnet=0 2>/dev/null || true
-  fi
-  rm -rf "$WARP_DIR" "$WARP_CONF" /usr/local/bin/wgcf "$WARP_BACKEND_FILE" "$WARP_HEALTH_SCRIPT" \
-    "$USQUE_DIR" "$USQUE_BIN" "$USQUE_SYSCTL" "$WARPSCOUT_DIR" "$WARPSCOUT_BIN" \
-    "$XRAY_DIR" "$XRAY_BIN" "$XRAY_ROUTING_SCRIPT" "$XRAY_ASSET_DIR"/geo{ip,site}.dat "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat \
-    "$T2S_DIR" "$T2S_BIN" "$T2S_ROUTING_SCRIPT" "$EXITS_SCRIPT" \
-    "$DNS_PROXY_STATE" "$DNS_PERSIST_SCRIPT" "$DNS_HEALTH_SCRIPT" "$DNS_SYSCTL" "$RUDIRECT_USER"
-}
-
-# Файлы, которые кладёт «make install» amneziawg-tools.
-_tools_files() {
-  local d
-  for d in /usr/bin /usr/local/bin; do echo "$d/awg" "$d/awg-quick"; done
-  echo /usr/share/man/man8/awg.8 /usr/share/man/man8/awg-quick.8 \
-       /usr/share/bash-completion/completions/awg /usr/share/bash-completion/completions/awg-quick \
-       /lib/systemd/system/awg-quick@.service /lib/systemd/system/awg-quick.target \
-       /usr/lib/systemd/system/awg-quick@.service /usr/lib/systemd/system/awg-quick.target
-}
-
-# Распакованные архивы Тулзы (с awg2.sh и awg_bot): из них «Установить бота»
-# берёт локальный код, поэтому после полного удаления о них спрашиваем.
-# Только свои (root_only_path) и без перевода строки в имени: список
-# читается построчно, и «awg-toolza-x\nroot» дал бы rm -rf root —
-# относительный путь от текущего каталога.
-toolza_unpacked() {
-  local d
-  for d in /root/awg-toolza-*/ /home/*/awg-toolza-*/; do
-    d="${d%/}"
-    [[ "$d" != *$'\n'* && -d "$d" && -f "$d/awg2.sh" && -d "$d/awg_bot" ]] || continue
-    root_only_path "$d" && echo "$d"
-  done
-  return 0
-}
-
-do_uninstall() {
-  local del_bot=n del_wgobf=n del_web=n del_self=n del_src=n opts src=() d
-  hdr "Удаление AWG Toolza"
-  warn "Будет удалено:"
-  echo -e "  ${R}—${N} сервер awg0, его клиенты и автозапуск"
-  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
-  echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
-  echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"
-  bot_installed && echo -e "  ${R}—${N} Telegram-бот ${D}(спрошу отдельно)${N}"
-  wgobf_installed && echo -e "  ${R}—${N} WG + обфускатор ${D}(спрошу отдельно)${N}"
-  web_installed && echo -e "  ${R}—${N} веб-панель ${D}(спрошу отдельно)${N}"
-  echo -e "  ${R}—${N} сам скрипт $SCRIPT_PATH ${D}(спрошу отдельно)${N}"
-  echo -e "  ${D}Перед удалением делается полный бэкап в $BACKUP_DIR — он остаётся.${N}"
-  read_confirm "${R}  Подтверди удаление (введи yes): ${N}" || return 0
-  bot_installed && read_yesno del_bot "  Удалить и Telegram-бота? [Y/n]: " y
-  wgobf_installed && read_yesno del_wgobf "  Удалить и WG + обфускатор? [Y/n]: " y
-  web_installed && read_yesno del_web "  Удалить и веб-панель? [Y/n]: " y
-  read_yesno del_self "  Удалить сам скрипт awg2? [Y/n]: " y
-  mapfile -t src < <(toolza_unpacked)
-  if (( ${#src[@]} )); then
-    echo -e "  ${D}Распакованные архивы Тулзы — из них ставится бот «из локального кода»:${N}"
-    for d in "${src[@]}"; do printf "  ${D}  %s${N}\n" "$(shown "$d")"; done
-    read_yesno del_src "  Удалить и их? [y/N]: " n
-  fi
-  opts=()
-  [[ "$del_bot" == y ]] && opts+=(bot)
-  [[ "$del_wgobf" == y ]] && opts+=(wgobf)
-  [[ "$del_web" == y ]] && opts+=(web)
-  [[ "$del_self" == y ]] && opts+=(self)
-  uninstall_all "${opts[@]}"
-  if [[ "$del_src" == y ]]; then
-    for d in "${src[@]}"; do [[ "$d" == /* ]] && rm -rf -- "$d"; done
-    ok "Распакованные архивы удалены: ${#src[@]}"
-  fi
-  (( UNINSTALLED_SELF )) && exit 0
-  return 0
-}
-
-# uninstall_all [bot] [wgobf] [self] — без вопросов; полный бэкап делается всегда.
-UNINSTALLED_SELF=0
-uninstall_all() {
-  local v o del_bot=n del_wgobf=n del_web=n del_self=n
-  for o in "$@"; do
-    case "$o" in bot) del_bot=y ;; wgobf) del_wgobf=y ;; web) del_web=y ;; self) del_self=y ;; esac
-  done
-  # Веб-панель работает через awg2: без него она осталась бы открытым входом,
-  # который ничего не может, и убрать её было бы уже нечем
-  if [[ "$del_self" == y && "$del_web" != y ]] && web_installed; then
-    del_web=y
-    info "Без awg2 веб-панель не работает — удаляю и её"
-  fi
-
-  server_exists && do_backup
-  awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
-  expire_remove
-  systemctl disable awg-quick@${AWG_IF} &>/dev/null || true
-  rm -rf "$AUTOSTART_DROPIN"
-  # NAT-персистентность очень старых версий
-  remove_unit awg-nat.service
-  rm -f /usr/local/bin/awg-nat-apply.sh /etc/network/if-pre-up.d/iptables-nat
-  info "Туннели..."
-  tunnels_remove_all
-  info "Модуль ядра и утилиты..."
-  kfix_remove
-  if command -v dkms &>/dev/null; then
-    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
-      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
-    done
-  fi
-  rmmod "$MOD_NAME" &>/dev/null || true
-  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
-  depmod -a &>/dev/null || true
-  # shellcheck disable=SC2046  # список путей — словами
-  rm -f $(_tools_files)
-  apt-get remove -y -q amneziawg amneziawg-tools &>/dev/null || true
-  systemctl daemon-reload
-  rm -rf "$AWG_DIR"
-  rm -f "$CLIENT_DIR"/*_awg[23].conf "$MOD_TAG_FILE" "$TOOLS_TAG_FILE" "$UPSTREAM_CACHE" "$MOD_LOG"
-  ufw_delete_matching AmneziaWG
-  # Панель — раньше обфускатора: удаление VPN поправило бы её доступ зря
-  if [[ "$del_web" == y ]] && web_installed; then web_remove quiet; fi
-  if [[ "$del_wgobf" == y ]]; then wgobf_remove quiet
-  elif wgobf_installed; then info "WG + обфускатор оставлен и продолжит работать сам"; fi
-  if web_installed; then info "Веб-панель оставлена — сервера AWG в ней больше нет"; web_vpn_changed; fi
-  # Антисканер и «VK и Max мимо VPN» работают через свои скрипты и без awg2,
-  # но управлять ими без awg2 нечем — уходят вместе со скриптом, иначе остаются
-  if [[ "$del_self" == y ]]; then antiscan_remove; vkblock_remove; rublock_remove; smtpblock_remove
-  else
-    if antiscan_on; then info "Антисканер оставлен и продолжит работать"; fi
-    if vkblock_on; then info "VK и Max мимо VPN оставлено и продолжит работать"; fi
-    if rublock_on; then info "РФ мимо VPN оставлено и продолжит работать"; fi
-    if smtpblock_on; then info "Порт 25 для клиентов остаётся закрытым"; fi
-  fi
-  if [[ "$del_bot" == y ]]; then
-    bot_uninstall quiet
-    # Сертификат — для Mini App бота и веб-панели
-    if ! web_installed; then
-      [[ -f "$CERT_STATE" || -d "$CERT_DIR" ]] && cert_remove &>/dev/null
-      rm -rf "$ACME_DIR" "$ACME_HOME"
-    fi
-  fi
-  log_info "полное удаление"
-  if [[ "$del_self" != y ]]; then
-    ok "Удалено. Скрипт остался: $SCRIPT_PATH"
-    return 0
-  fi
-  rm -rf "$STATE_DIR" "$LOG_FILE" "$INSTALL_LOG" /root/awg-toolza-*.run /opt/awg-toolza-*
-  ok "Удалено всё, включая $SCRIPT_PATH. Бэкапы: $BACKUP_DIR"
-  # bash дочитывает скрипт с диска по ходу — удаляем его из отдельного процесса
-  ( sleep 1; rm -f "$SCRIPT_PATH" ) &>/dev/null &
-  UNINSTALLED_SELF=1
-}
-
-do_danger_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "Удаление"
-    echo -e "  ${Y}1)${N} Удалить всех клиентов ${D}(сервер остаётся)${N}"
-    echo -e "  ${R}2)${N} Удалить всё"
-    echo -e "  ${D}Сброс сервера с пересозданием — Сервер → Сбросить сервер${N}"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
-    case "$c" in
-      1) do_clean_clients || true ;;
-      2) do_uninstall || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# ═════ diag ═════
-# Диагностика: доступность доменов мимикрии, захват пакетов мимикрии с
-# сервера, подсказка для проверки DPI со стороны клиента, сводка состояния.
-
-do_check_domains() {
-  local c
-  echo -e "  ${C}1)${N} Мир / Европа"
-  echo -e "  ${C}2)${N} Россия"
-  read_choice c "${C}  Регион [1-2] (Enter = 1): ${N}" 1 2 1
-  if [[ "$c" == 2 ]]; then domains_check ru; else domains_check world; fi
-}
-
-domains_check() {  # world|ru
-  local ru=0 pool kind d r ok=0 total=0 dir
-  local -a pools=(
-    "tls|TLS / HTTPS"          "quic|QUIC / HTTP/3"
-    "sip|SIP / VoIP"           "stun|STUN / WebRTC"
-    "cps|Российские сервисы (CPS)"
-  )
-  [[ "${1:-world}" == ru ]] && ru=1
-  mktmp dir -d || return 1
-  info "Проверяю доступность с этого сервера..."
-  for pool in "${pools[@]}"; do
-    kind="${pool%%|*}"
-    for d in $(_diag_pool "$kind" "$ru"); do
-      probe_host "$([[ "$kind" == tls ]] && echo tls || echo ping)" "$d" > "$dir/$kind.$d" &
-    done
-  done
-  wait
-  for pool in "${pools[@]}"; do
-    kind="${pool%%|*}"
-    [[ -n "$(_diag_pool "$kind" "$ru")" ]] || continue
-    echo -e "  ${C}${pool#*|}${N}"
-    for d in $(_diag_pool "$kind" "$ru"); do
-      r=$(cat "$dir/$kind.$d" 2>/dev/null)
-      total=$((total + 1))
-      if [[ "$r" == ok* ]]; then
-        ok=$((ok + 1))
-        printf "    ${G}√${N} %-34s %5s мс\n" "$d" "${r#ok }"
-      else
-        printf "    ${R}×${N} %-34s ${R}нет ответа${N}\n" "$d"
-      fi
-    done
-  done
-  echo ""
-  echo -e "  Доступно: ${W}$ok из $total${N}. Недоступные домены при выдаче мимикрии пропускаются."
-}
-
-_diag_pool() {  # вид ru(0|1)
-  case "$1" in
-    tls)  if (( $2 )); then echo "${TLS_DOMAINS_RU[*]}"; else echo "${TLS_DOMAINS[*]}"; fi ;;
-    quic) if (( $2 )); then echo "${QUIC_DOMAINS_RU[*]} ${QUIC_DOMAINS[*]}"; else echo "${QUIC_DOMAINS[*]}"; fi ;;
-    sip)  echo "${SIP_DOMAINS[*]}" ;;
-    stun) echo "${STUN_DOMAINS[*]}" ;;
-    cps)  (( $2 )) && echo "${CPS_DOMAINS[*]}" ;;
-  esac
-  return 0
-}
-
-# Захват первых пакетов переподключившегося клиента и разбор: видны ли
-# пакеты мимикрии и под какой протокол они похожи.
-# «имя<TAB>ip:порт» клиентов, у которых есть endpoint (были на связи).
-_sniff_candidates() {
-  local pub ep name
-  while read -r pub ep; do
-    [[ "$ep" == "(none)" ]] && continue
-    name=$(clients_tsv | awk -F'\t' -v k="$pub" '$2 == k {print $1; exit}')
-    printf '%s\t%s\n' "${name:-?}" "$ep"
-  done < <(awg show "$AWG_IF" endpoints 2>/dev/null)
-}
-
-do_sniff_test() {
-  local rows=() i c
-  server_exists || { err "Сервер не создан"; return 1; }
-  mapfile -t rows < <(_sniff_candidates)
-  (( ${#rows[@]} )) || { warn "Нет подключённых клиентов — подключись и вернись сюда"; return 0; }
-  for i in "${!rows[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${rows[$i]%%$'\t'*} ${D}${rows[$i]#*$'\t'}${N}"; done
-  read_choice c "${C}  Клиент (Enter = 1): ${N}" 1 "${#rows[@]}" 1
-  echo -e "  ${Y}На клиенте: отключись, подожди 3 секунды и подключись снова${N}"
-  pause
-  sniff_client "${rows[$((c - 1))]%%$'\t'*}"
-}
-
-# Захват первых пакетов переподключившегося клиента (20 с) и разбор.
-sniff_client() {  # имя
-  local port dev ep verdict pcap tag msg extra
-  server_exists || { err "Сервер не создан"; return 1; }
-  need_cmds tcpdump:tcpdump || return 1
-  ep=$(_sniff_candidates | awk -F'\t' -v n="$1" '$1 == n {print $2; exit}')
-  [[ -n "$ep" ]] || { err "Клиент $1 ещё не подключался — адреса нет"; return 1; }
-  mimicry_module_warnings
-  port=$(server_port)
-  dev=$(uplink_iface) || { err "Не определился внешний интерфейс"; return 1; }
-  mktmp pcap || return 1
-  info "Слушаю 20 секунд..."
-  timeout 20 tcpdump -i "$dev" -nn -c 30 "udp port $port and src host ${ep%:*}" -w "$pcap" &>/dev/null || true
-  [[ -s "$pcap" ]] || { warn "Ничего не поймано — клиент не переподключился или сменил IP"; return 0; }
-  while IFS='|' read -r tag msg extra; do
-    case "$tag" in
-      OK) echo -e "  ${G}√${N} $msg" ;;
-      INFO) echo -e "  ${D}· $msg${N}" ;;
-      VERDICT) verdict="$msg|$extra" ;;
-    esac
-  done < <(py pcap-analyze "$pcap" 2>&1)
-  case "${verdict%%|*}" in
-    PASS|OK) success_box "${verdict#*|}" ;;
-    *) warn "${verdict#*|}" ;;
-  esac
-  log_info "DPI-тест: ${ep%:*} → ${verdict:-?}"
-}
-
-do_client_dpi_hint() {
-  hdr "DPI со стороны клиента"
-  echo -e "  ${Y}Запускать на устройстве клиента, не на сервере.${N}"
-  echo -e "  ${W}Docker:${N}  ${G}docker run --rm -it --pull=always ghcr.io/runnin4ik/dpi-detector:latest${N}"
-  echo -e "  ${W}Python:${N}  ${G}git clone https://github.com/Runnin4ik/dpi-detector.git${N}"
-  echo -e "           ${G}cd dpi-detector && python -m pip install -r requirements.txt && python dpi_detector.py${N}"
-  echo -e "  ${D}Windows и macOS — готовые сборки в Releases репозитория.${N}"
-  echo ""
-  echo -e "  ${W}Что делать с результатом:${N}"
-  echo -e "  • рабочий у провайдера клиента домен → домен мимикрии (Клиенты → Сменить мимикрию)"
-  echo -e "  • подмена DNS / перехват UDP/53 → Туннели → Шифрованный DNS"
-  echo -e "  • обрыв после первых КБ → профиль «AmneziaVPN» и короче I1-I5"
-  echo -e "  ${D}Сторонний проект (MIT), awg2 его не ставит.${N}"
-}
-
-# Сводка для «awg2 --status» и меню диагностики.
-do_status() {
-  local n
-  hdr "AWG Toolza $VERSION_SHOW"
-  os_detect
-  echo -e "  Система   : $OS_LABEL, ядро $(uname -r)"
-  echo -e "  Компоненты: $(components_summary)"
-  if server_exists; then
-    n=$(clients_tsv | wc -l)
-    echo -e "  Сервер    : AWG $(server_proto), $(profile_label "$(server_profile)"), порт $(server_port), клиентов $n"
-    if iface_up; then echo -e "  ${AWG_IF}      : ${G}● поднят${N}"; else echo -e "  ${AWG_IF}      : ${R}○ не поднят${N}"; fi
-  else
-    echo -e "  Сервер    : ${D}не создан${N}"
-  fi
-  echo -e "  WARP      : $(_tun_state warp_is_up "$WARP_CONF" "$USQUE_CONF")"
-  echo -e "  Xray      : $(_tun_state xray_is_up "$XRAY_CONF")"
-  echo -e "  tun2socks : $(_tun_state t2s_is_up "$T2S_CONF")"
-  echo -e "  Exit-ноды : $(_tun_state exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
-  echo -e "  Каскад    : $(cascade_state_line)"
-  echo -e "  DNS       : $(dns_state_line)"
-  wgobf_installed && echo -e "  WG+обф.   : $(wgobf_running && echo -e "${G}● работает${N}" || echo -e "${R}○ не работает${N}")"
-  bot_installed && echo -e "  Бот       : $(unit_active "$BOT_UNIT" && echo -e "${G}● работает${N}" || echo -e "${Y}○ остановлен${N}")"
-  return 0
-}
-
-do_diag_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "Диагностика"
-    echo -e "  ${C}1)${N} Сводка состояния"
-    echo -e "  ${C}2)${N} Домены мимикрии ${D}— доступность с этого сервера${N}"
-    echo -e "  ${C}3)${N} Тест мимикрии ${D}— захват пакетов клиента${N}"
-    echo -e "  ${C}4)${N} DPI со стороны клиента"
-    echo -e "  ${C}5)${N} Модуль ядра и утилиты ${D}— подробный отчёт${N}"
-    echo -e "  ${C}6)${N} Куда идёт адрес ${D}— туннель, нода или напрямую для клиента${N}"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
-    case "$c" in
-      1) do_status ;;
-      2) do_check_domains || true ;;
-      3) do_sniff_test || true ;;
-      4) do_client_dpi_hint ;;
-      5) components_report || true ;;
-      6) do_diag_route || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-# ── Куда идёт адрес ───────────────────────────────────────
-# Для клиента и адреса (IP, домен или ссылка): каждый IPv4 адреса — решение
-# самого ядра (ip route get от имени клиента, с меткой «РФ напрямую», если
-# адрес в её наборе) и что раньше маршрута: «VK и Max» отбрасывает, клиент
-# заблокирован. Строки «ip<TAB>вид<TAB>устройство<TAB>пояснение»; вид:
-# warp | xray | t2s | exit | direct | rudirect | held | drop | blocked | none.
-# Ничего не меняет — только читает.
-DIAG_FWD="/proc/sys/net/ipv4/ip_forward"
-diag_route() {  # клиент адрес
-  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo
-  server_exists || { err "Сервер не создан"; return 1; }
-  row=$(clients_tsv | awk -F'\t' -v n="$name" '$1 == n {print; exit}')
-  [[ -n "$row" ]] || { err "Клиента $name нет"; return 1; }
-  # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
-  IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
-  cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
-  host="${addr//[[:space:]]/}"; host="${host,,}"
-  host="${host#*://}"; host="${host%%/*}"; host="${host%%\?*}"
-  [[ "$host" == *:* && "$host" != *:*:* ]] && host="${host%%:*}"
-  if valid_ip "$host"; then ips=("$host")
-  elif valid_domain "$host"; then
-    mapfile -t ips < <(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u | head -8)
-    (( ${#ips[@]} )) || { err "Домен $host не разрешается в IPv4 с этого сервера"; return 1; }
-  else
-    err "Нужен IPv4, домен или ссылка: $addr"; return 1
-  fi
-  tun=$(tunnel_conflict none)
-  for ip in "${ips[@]}"; do
-    kind="" dev="" note="" mark=""
-    if [[ -n "$orig" ]]; then
-      kind=blocked note="клиент заблокирован (срок или лимит трафика) — его трафик не идёт никуда"
-    elif vkblock_on && ipset test "$VKBLOCK_SET" "$ip" &>/dev/null; then
-      kind=drop note="сеть VK — отбрасывается («VK и Max мимо VPN»)"
-    elif rublock_on && ipset test "$RUBLOCK_SET" "$ip" &>/dev/null; then
-      kind=drop note="сеть России — клиенту отказ («РФ мимо VPN»): её пускают мимо туннеля"
-    else
-      rudirect_on && ipset test "$RUDIRECT_SET" "$ip" &>/dev/null && mark="${RUDIRECT_MARK%%/*}"
-      if ! ip link show "$AWG_IF" &>/dev/null; then
-        kind=none note="${AWG_IF} не поднят — проверить маршрут нельзя"
-      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
-        if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
-          kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
-        elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]] && tunfail_any_block; then
-          kind=held note="туннель лежит, режим «блокировать» — клиент ждёт его без интернета"
-        elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]]; then
-          kind=none note="у ядра нет маршрута для клиента — «Туннели → Аварийный сброс» вернёт прямой"
-        else
-          kind=none note="ядро не ответило: ${out##*: }"
-        fi
-      else
-        dev=$(awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}' <<< "$out")
-        case "$dev" in
-          "$WARP_IF") kind=warp note="через WARP" ;;
-          "$T2S_IF") kind=t2s note="через tun2socks ($(t2s_proxy))" ;;
-          "$XRAY_IF")
-            kind=xray
-            xo=$(grep -E "^${cip//./\\.}\|" "$XRAY_PEERS" 2>/dev/null | head -1 | cut -d'|' -f2)
-            note="через Xray$([[ -n "$xo" ]] && echo ", свой выход $xo" || echo ", выход по умолчанию")"
-            xray_ru_on && note+="; внутри Xray РФ-сайты — напрямую по его правилам" ;;
-          awg-exit-*) kind=exit note="через exit-ноду ${dev#awg-exit-}"
-            [[ "$(exits_state_get balancer)" == ecmp ]] && ip route show table "$EXITS_TABLE" 2>/dev/null | grep -q nexthop \
-              && note+=" (балансировка: соединения делятся между нодами)" ;;
-          *)
-            if [[ -n "$mark" ]] && _rud_rpf_strict "$dev" \
-                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" 2>/dev/null)" != *" dev $dev "* ]]; then
-              # Без метки клиент идёт в туннель: обратный путь — туда же, ответ на $dev отбросят
-              kind=none note="сеть России, но ответы отбросит строгий rp_filter на $dev — «РФ напрямую → Починить»"
-            elif [[ -n "$mark" ]] && rudirect_tg_on && _antiscan_covers <(_rud_tg_nets) "$ip"; then
-              kind=rudirect note="напрямую с сервера — Telegram («Telegram напрямую»)"
-            elif [[ -n "$mark" ]]; then kind=rudirect note="напрямую с сервера — сеть России («РФ напрямую»)"
-            elif [[ -n "$tun" ]]; then kind=direct note="напрямую с сервера — клиент не в туннеле ($tun)"
-            else kind=direct note="напрямую с сервера — туннели выключены"; fi ;;
-        esac
-      fi
-    fi
-    printf '%s\t%s\t%s\t%s\n' "$ip" "$kind" "$dev" "$note"
-  done
-}
-
-do_diag_route() {
-  local name addr ip kind dev note
-  _pick_client || return 0
-  name="${CHOSEN%%$'\t'*}"
-  read_line addr "${C}  Адрес, домен или ссылка: ${N}"
-  [[ -n "$addr" ]] || return 0
-  echo ""
-  hdr "Куда идёт $addr у $name"
-  while IFS=$'\t' read -r ip kind dev note; do
-    case "$kind" in
-      warp|xray|t2s|exit) echo -e "  ${G}●${N} $ip — $note" ;;
-      direct|rudirect) echo -e "  ${C}●${N} $ip — $note" ;;
-      *) echo -e "  ${Y}▲${N} $ip — $note" ;;
-    esac
-  done < <(diag_route "$name" "$addr")
-}
-
-# ═════ menu ═════
-# Главное меню и шапка. Нумерация разделов — как в прежних версиях.
-
-show_header() {
-  local ch="" upd n prof st why
-  clear
-  [[ "$UPDATE_CHANNEL" == beta ]] && ch=" ${Y}[beta]${N}"
-  upd=$(update_available || true)
-  echo -e "${B}${LINE}${N}"
-  echo -e "  ${W}AWG Toolza $VERSION_SHOW${N}$ch${upd:+   ${G}⬆ есть $upd${N} ${D}— Обновление${N}}"
-  echo -e "  ${C}TG: @awgToolza${N}"
-  echo -e "${B}${LINE}${N}"
-  why=$(os_supported) || echo -e "  ${Y}▲ $why${N}"
-  echo -e "  Компоненты : $(components_summary)"
-  if server_exists; then
-    n=$(clients_tsv | wc -l)
-    prof="AWG $(server_proto), $(profile_label "$(server_profile)")"
-    if iface_up; then st="${G}● работает${N}"; else st="${R}○ не поднят${N}"; fi
-    echo -e "  Сервер     : ${W}$(endpoint_host):$(server_port)${N}  $st"
-    # Перехода на 3.1 здесь не предлагаем: 2.0 — такой же обычный выбор (Сервер → Протокол)
-    echo -e "  Профиль    : ${W}$prof${N}, клиентов ${W}$n${N}"
-  else
-    echo -e "  Сервер     : ${D}не создан — Сервер → Создать сервер${N}"
-  fi
-  echo -e "${B}${LINE}${N}"
-}
-
-do_server_menu() {
-  local c ep
-  while true; do
-    echo ""
-    hdr "Сервер"
-    ep=$(endpoint_domain)
-    echo -e "  ${C}1)${N} Установить компоненты"
-    echo -e "  ${C}2)${N} Создать сервер"
-    echo -e "  ${C}3)${N} Перезапустить ${AWG_IF}"
-    echo -e "  ${C}4)${N} Протокол и параметры AWG"
-    echo -e "  ${C}5)${N} Модуль ядра и утилиты"
-    echo -e "  ${C}6)${N} Проверить и починить"
-    echo -e "  ${C}7)${N} Endpoint ${D}— ${ep:-IP сервера}${N}"
-    echo -e "  ${Y}8)${N} Сбросить сервер"
-    echo -e "  ${C}9)${N} Антисканер ${D}— $(antiscan_on && echo "включён" || echo "сети сканеров РКН")${N}"
-    echo -e "  ${C}10)${N} Перенос из Amnezia ${D}— сервер из Docker-контейнера, клиенты без перевыдачи${N}"
-    echo -e "  ${C}11)${N} VK и Max мимо VPN ${D}— $(vkblock_on && echo "включено" || echo "клиенты VPN не ходят в сети VK")${N}"
-    echo -e "  ${C}12)${N} РФ мимо VPN ${D}— $(rublock_on && echo "включено" || echo "клиенты VPN не ходят в сети России")${N}"
-    echo -e "  ${C}13)${N} Почта: порт 25 ${D}— $(smtpblock_on && echo "закрыт для клиентов" || echo "открыт для клиентов")${N}"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0
-    case "$c" in
-      1) do_install || true ;;
-      2) do_create_server || true ;;
-      3) do_restart || true ;;
-      4) do_proto_menu || true; continue ;;
-      5) do_components_menu || true; continue ;;
-      6) do_repair || true ;;
-      7) do_endpoint_menu || true ;;
-      8) do_reset_server || true ;;
-      9) do_antiscan_menu || true; continue ;;
-      10) do_amnezia_menu || true ;;
-      11) do_vkblock_menu || true; continue ;;
-      12) do_rublock_menu || true; continue ;;
-      13) do_smtpblock_menu || true; continue ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-do_backup_menu() {
-  local c
-  while true; do
-    echo ""
-    hdr "Бэкапы ${D}($BACKUP_DIR)${N}"
-    echo -e "  ${C}1)${N} Создать бэкап"
-    echo -e "  ${C}2)${N} Восстановить"
-    echo -e "  ${C}3)${N} Пароль бэкапов ${D}— $(backup_key_on && echo "задан" || echo "файлы с сервера без шифрования")${N}"
-    echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0
-    case "$c" in
-      1) do_backup || true ;;
-      2) do_restore || true ;;
-      3) do_backup_key || true ;;
-      0) return 0 ;;
-    esac
-    pause
-  done
-}
-
-_need_server() {
-  server_exists && return 0
-  warn "Сначала создай сервер: Сервер → Создать сервер"
-  pause
-  return 1
-}
-
-main_menu() {
-  local c post="${1:-}"
-  while true; do
-    show_header
-    if [[ -n "$post" ]]; then
-      if [[ "$post" == "$VERSION" ]]; then success_box "Скрипт перезапущен ($VERSION)"
-      else success_box "Обновлено: $post → $VERSION"; fi
-      post=""
-    fi
-    echo ""
-    echo -e "  ${C}1)${N} Сервер          ${D}— установка${N}"
-    echo -e "  ${C}2)${N} Клиенты         ${D}— конфиги${N}"
-    echo -e "  ${C}3)${N} Диагностика     ${D}— проверки${N}"
-    echo -e "  ${C}4)${N} Бэкапы          ${D}— сохранить${N}"
-    echo -e "  ${C}5)${N} Туннели и DNS   ${D}— WARP, Xray${N}"
-    echo -e "  ${C}6)${N} Telegram-бот    ${D}— управление${N}"
-    echo -e "  ${R}7)${N} Удаление        ${D}— очистка${N}"
-    echo -e "  ${M}8)${N} Обновление      ${D}— $(update_channel_label)${N}"
-    echo -e "  ${C}9)${N} WG + обфускатор ${D}— $(wgobf_installed && echo "установлен" || echo "как Phobos")${N}"
-    echo -e "  ${C}w)${N} Веб-панель      ${D}— $(web_installed && { web_active && echo "работает" || echo "остановлена"; } || echo "в браузере")${N}"
-    echo -e "  ${W}0)${N} Выход"
-    read_choice c "${C}  Выбор [0-9, w]: ${N}" 0 9 "" "w"
-    case "$c" in
-      1) do_server_menu ;;
-      2) _need_server && { do_clients_menu || true; } ;;
-      3) do_diag_menu ;;
-      4) do_backup_menu ;;
-      5) do_tunnels_menu ;;
-      6) do_bot_menu ;;
-      7) do_danger_menu ;;
-      8) do_update_menu ;;
-      9) do_wgobf_menu ;;
-      w) do_web_menu ;;
-      0) echo -e "\n  ${G}В путь!${N} ${D}t.me/awgToolza${N}\n"; return 0 ;;
-    esac
-  done
-}
-
-# ═════ api ═════
-# Машинный интерфейс для Telegram-бота: awg2 api КОМАНДА [аргументы].
-#
-# Каждый вызов печатает одну строку JSON:
-#   {"ok": true, "rc": 0, "data": ..., "log": "вывод без цвета", "error": ""}
-# data — результат для кнопок и списков, log — тот же текст, что видит
-# пользователь меню, error — последняя строка «×» при неудаче.
-# Бот вызывает те же функции-ядра, что и меню: поведение у них одно.
-#
-# Большие входные данные (конфиг exit-ноды, профиль WARP) идут через stdin.
-# Долгое (сборка модуля, установка, обновление) запускается задачей:
-#   awg2 api job start КОМАНДА...      → data.id
-#   awg2 api job status ID [СМЕЩЕНИЕ]  → состояние, новый кусок журнала, итог
-# Задача живёт в своём юните systemd и переживает перезапуск бота — поэтому
-# через неё бот может обновить, перезапустить и удалить самого себя.
-#
-# Изменяющие команды выполняются по одной (flock); чтение — без очереди.
-
-API_VERSION=1
-API_MODE=0          # 1 — вызов пришёл из awg2 api (например, от бота)
-API_JOBS="" API_LOCK="" API_LOG="" API_DATA="" API_IN="" API_RESULT="" API_SELF=""
-API_STDIN_READ=0
-API_ARGS=()
-
-# ── JSON ──────────────────────────────────────────────────
-# Строка для py json-kv: «ключ[:тип]<TAB>значение». Типы: n число, b да/нет,
-# j готовый JSON, f содержимое файла; без типа — строка.
-_kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
-_b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
-# Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
-_n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
-api_obj() { py json-kv > "$API_DATA"; }
-api_rows() { py json-rows "$@" > "$API_DATA"; }
-api_list() { py json-list > "$API_DATA"; }
-
-_api_usage() { err "Использование: awg2 api $*"; return 2; }
-
-# stdin читается только командами, которым он нужен: иначе вызов из
-# скрипта с открытым, но пустым stdin ждал бы его конца вечно.
-_api_wants_stdin() {
-  case "$1 ${2:-}" in
-    "exits add"|"warp import") return 0 ;;
-    # Пароль бэкапа — только когда его явно передают словом «pass»
-    "backup inspect"|"backup restore") [[ " ${*:3} " == *" pass "* ]] ;;
-    "backup key") [[ "${3:-}" == set ]] ;;
-    # Адрес подписки — секрет: через stdin, не в аргументах (их видно в ps)
-    "xray sub") [[ "${3:-}" == set ]] ;;
-    *) return 1 ;;
-  esac
-}
-_api_stdin() {
-  (( API_STDIN_READ )) && return 0
-  API_STDIN_READ=1
-  [[ -t 4 ]] || cat <&4 > "$API_IN"
-}
-
-# «up» — работает, «off» — настроен и выключен, «none» — не настроен.
-_api_tun() {
-  local check="$1" f
-  shift
-  "$check" &>/dev/null && { echo up; return; }
-  for f in "$@"; do [[ -e "$f" ]] && { echo off; return; }; done
-  echo none
-}
-
-# Срок клиента: unix-время, +30d / +12h / +45m или дата для date -d.
-# Значение приходит от бота и панели: в арифметику bash попадают только
-# цифры, проверенные регуляркой, — bash вычисляет содержимое переменной как
-# выражение, и непроверенная строка могла бы выполнить команду.
-_api_ts() {
-  local v="$1" n re_date='^[0-9A-Za-z :./+-]{1,40}$'
-  if [[ "$v" =~ ^\+([0-9]{1,6})([dhm])$ ]]; then
-    n=$((10#${BASH_REMATCH[1]}))
-    case "${BASH_REMATCH[2]}" in d) n=$((n * 86400)) ;; h) n=$((n * 3600)) ;; m) n=$((n * 60)) ;; esac
-    echo $(( $(date +%s) + n ))
-  elif [[ "$v" =~ ^[0-9]{1,12}$ ]]; then
-    echo $((10#$v))
-  elif [[ "$v" =~ $re_date ]]; then
-    date -d "$v" +%s 2>/dev/null
-  fi
-  return 0
-}
-
-# ── Сводка ────────────────────────────────────────────────
-_api_status() {
-  local n=0
-  os_detect
-  # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
-  # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
-  public_ip_cached >/dev/null
-  update_check_async || true
-  upstream_refresh_async || true
-  country_refresh_async || true
-  server_exists && n=$(clients_tsv | grep -c . || true)
-  {
-    _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"
-    _kv channel "$UPDATE_CHANNEL"; _kv update "$(update_available || true)"
-    _kv host "$(hostname)"; _kv ip "$(public_ip_cached)"; _kv country "$(server_country)"
-    _kv country_auto "$(country_auto)"; _kv country_manual:b "$(_b country_is_manual)"; _kv country_votes "$(country_votes)"
-    _kv uptime:n "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"
-    _kv os "$OS_LABEL"; _kv kernel "$(uname -r)"
-    _kv components.installed:b "$(_b command -v awg)"
-    _kv components.module "$(mod_tag)"; _kv components.tools "$(tools_tag)"
-    _kv components.loaded:b "$(_b mod_loaded)"
-    _kv components.module_update "$(mod_update_available)"
-    _kv components.tools_update "$(tools_update_available)"
-    _kv components.reboot "$(reboot_reason)"
-    _kv components.kernel_gap "$(kernel_gap_line)"
-    _kv components.kernel_new "$(kernel_ready_new)"
-    _kv components.kernel_auto:b "$(_b kfix_on)"
-    _kv components.kernel_fix "$(kfix_failed && echo fail)"
-    _kv components.kernel_fix_why "$(kfix_failed && _kfix_get WHY)"
-    _kv server.exists:b "$(_b server_exists)"
-    if server_exists; then
-      _kv server.up:b "$(_b iface_up)"
-      _kv server.proto "$(server_proto)"; _kv server.profile "$(server_profile)"
-      _kv server.profile_label "$(profile_label)"
-      _kv server.port:n "$(server_port)"; _kv server.net "$(server_net)"
-      _kv server.endpoint "$(endpoint_host):$(server_port)"; _kv server.domain "$(endpoint_domain)"
-      _kv server.region "$(server_region)"; _kv server.mtu:n "$(conf_iface_get MTU)"
-      _kv server.mimicry "$(conf_marker AWG_MIMICRY)"; _kv server.clients:n "$n"
-      # Онлайн — рукопожатие за последние 3 минуты
-      _kv server.online:n "$(awg show "$AWG_IF" latest-handshakes 2>/dev/null \
-        | awk -v now="$(date +%s)" '$2 > 0 && now - $2 < 180' | wc -l)"
-    fi
-    _kv tunnels.warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
-    _kv tunnels.warp_failed:b "$(_b warp_failed)"
-    _kv tunnels.warp_block:b "$(_b tunfail_block warp)"
-    _kv tunnels.xray "$(_api_tun xray_is_up "$XRAY_CONF")"
-    # Для оповещений бота: Xray включён, а не работает (down|notraffic)
-    if [[ -f "$XRAY_STATE" ]]; then
-      _kv tunnels.xray_fail "$(xray_fail)"; _kv tunnels.xray_block:b "$(_b tunfail_block xray)"
-    fi
-    _kv tunnels.tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
-    _kv tunnels.exits "$(_api_tun exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
-    # Для оповещений бота: упавшие ноды «имя:причина,…», общий выход сейчас
-    if exits_is_up; then
-      _kv tunnels.exits_dead "$(exits_dead_list)"; _kv tunnels.exits_active "$(exits_shared_now)"
-      _kv tunnels.exits_block:b "$(_b tunfail_block exits)"
-    fi
-    _kv tunnels.cascade:n "$(cascade_count)"
-    if dns_installed; then _kv tunnels.dns "$(dns_running && echo up || echo off)"
-    else _kv tunnels.dns none; fi
-    if wgobf_installed; then _kv wgobf "$(wgobf_running && echo up || echo off)"; else _kv wgobf none; fi
-    _kv bot.installed:b "$(_b bot_installed)"; _kv bot.active:b "$(_b unit_active "$BOT_UNIT")"
-    _kv bot.version "$(bot_version)"
-  } | api_obj
-}
-
-# ── Сервер ────────────────────────────────────────────────
-_api_server() {
-  local a="${1:-}" rc=0
-  shift || true
-  case "$a" in
-    info)
-      # Поддержка 3.1 — из кэша (модуль, tools и сборка в памяти не менялись):
-      # server info зовут почти все экраны бота и панели, а проба на сервере
-      # 2.0 — это пробный интерфейс на каждый вызов. Сервера ещё нет — мастеру
-      # нужен тот же честный ответ, что и меню.
-      proto31_cached || rc=$?
-      {
-        _kv installed:b "$(_b command -v awg)"; _kv exists:b "$(_b server_exists)"
-        _kv proto31:b "$([[ $rc == 0 ]] && echo 1 || echo 0)"
-        # Почему нет 3.1: components | tools | module | check (не прошла проба)
-        _kv proto31_why "$([[ $rc == 0 ]] || proto_why 3.1)"
-        _kv reboot "$(reboot_reason)"
-        # Глобальный IPv6 сервера — для входа клиентов по IPv6 (пусто — нет)
-        _kv ipv6 "$(public_ip6)"
-        if server_exists; then
-          _kv up:b "$(_b iface_up)"; _kv proto "$(server_proto)"
-          _kv profile "$(server_profile)"; _kv profile_label "$(profile_label)"
-          _kv port:n "$(server_port)"; _kv net "$(server_net)"; _kv mtu:n "$(conf_iface_get MTU)"
-          _kv endpoint "$(endpoint_host):$(server_port)"; _kv domain "$(endpoint_domain)"
-          _kv region "$(server_region)"; _kv mimicry "$(conf_marker AWG_MIMICRY)"
-          _kv mimicry_domain "$(conf_marker AWG_MIMICRY_DOMAIN)"; _kv obf_level "$(conf_marker AWG_OBF_LEVEL)"
-          _kv clients:n "$(client_files | grep -c . || true)"
-        fi
-      } | api_obj
-      return 0 ;;
-    install) do_install ;;
-    create)
-      server_create_opts "$@" || return 1
-      { _kv client "$S_FIRST_CLIENT"; _kv file "$(client_file "$S_FIRST_CLIENT")"; } | api_obj ;;
-    restart) do_restart ;;
-    params)
-      server_exists || { err "Сервер не создан"; return 1; }
-      local sub="${1:-}" k v
-      shift || true
-      case "$sub" in
-        ""|check)
-          params_check "$@" || return 1
-          {
-            _kv proto "$(server_proto)"; _kv mtu:n "$(conf_iface_get MTU)"
-            _kv clients:n "$(client_files | grep -c . || true)"
-            while IFS=$'\t' read -r k v; do _kv "values.$k" "$v"; done <<< "$PARAMS_KEYS"
-            _kv errors:j "$(py json-list <<< "$PARAMS_ERR")"; _kv warnings:j "$(py json-list <<< "$PARAMS_WARN")"
-            _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
-          } | api_obj ;;
-        gen)
-          [[ "${1:-pro}" =~ ^(lite|pro)$ ]] || { _api_usage "server params gen [lite|pro]"; return; }
-          params_gen "${1:-pro}" || return 1
-          { _kv proto "$(server_proto)"
-            while IFS=$'\t' read -r k v; do [[ -n "$k" ]] && _kv "values.$k" "$v"; done <<< "$PARAMS_GEN"; } | api_obj ;;
-        set)
-          server_params_set "$@" || return 1
-          { _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
-            _kv clients:n "$PARAMS_CLIENTS"; } | api_obj ;;
-        *) _api_usage "server params [check|gen [lite|pro]|set [force]] [Ключ=значение...]" ;;
-      esac ;;
-    proto)
-      [[ "${1:-}" =~ ^(2\.0|3\.1)$ ]] || { _api_usage "server proto 2.0|3.1"; return; }
-      server_exists || { err "Сервер не создан"; return 1; }
-      server_regen_params "$1" ;;
-    repair)
-      do_repair; rc=$?
-      { _kv issues:n "$REPAIR_ISSUES"; _kv fixed:n "$REPAIR_FIXED"; } | api_obj
-      return "$rc" ;;
-    endpoint)
-      [[ -n "${1:-}" ]] || { _api_usage "server endpoint ДОМЕН|ip [keep]"; return; }
-      endpoint_set "$([[ "$1" == ip ]] || echo "$1")" "$([[ "${2:-}" == keep ]] && echo 0 || echo 1)" ;;
-    reset) server_reset ;;
-    reboot) server_reboot ;;
-    *) _api_usage "server info|install|create [ключ=значение...]|restart|params [check|set [force]] [Ключ=значение...]|proto 2.0|3.1|repair|endpoint ДОМЕН|ip [keep]|reset|reboot" ;;
-  esac
-}
-
-# ── Модуль ядра и amneziawg-tools ─────────────────────────
-_api_module() {
-  local a="${1:-}" f
-  shift || true
-  case "$a" in
-    report)
-      {
-        _kv kernel "$(uname -r)"; _kv kernels:j "$(installed_kernels | py json-list)"
-        _kv module "$(mod_tag)"; _kv tools "$(tools_tag)"; _kv loaded:b "$(_b mod_loaded)"
-        _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"
-        _kv module_latest "$(upstream_latest mod)"; _kv tools_latest "$(upstream_latest tools)"
-        _kv reboot "$(reboot_reason)"; _kv secure_boot:b "$(_b secure_boot_on)"
-        _kv kernel_gap "$(kernel_gap_line)"
-        _kv kernel_new "$(kernel_ready_new)"; _kv kernel_auto:b "$(_b kfix_on)"
-        _kv kernel_fix "$(kfix_failed && echo fail)"; _kv kernel_fix_why "$(kfix_failed && _kfix_get WHY)"
-        _kv backups:n "$(mod_backups | grep -c . || true)"
-      } | api_obj
-      components_report ;;
-    check)
-      upstream_refresh || { err "Нет доступа к github.com — версии не проверены"; return 1; }
-      { _kv module "$(upstream_latest mod)"; _kv tools "$(upstream_latest tools)"
-        _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"; } | api_obj
-      ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)" ;;
-    tags)
-      upstream_tags "$MOD_REPO" | head -15 | api_list
-      [[ -s "$API_DATA" && "$(cat "$API_DATA")" != "[]" ]] || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
-    update)
-      local tag="" force=""
-      for f in "$@"; do if [[ "$f" == force ]]; then force=force; else tag="$f"; fi; done
-      [[ -z "$tag" || "$tag" =~ ^v?[0-9][0-9A-Za-z._-]*$ ]] || { err "Тег вида v3.1.20260906"; return 1; }
-      mod_update_flow "$tag" "$force" ;;
-    tools) tools_update_flow "${1:-}" ;;
-    all) components_update_flow ;;
-    reload) mod_reload ;;
-    rebuild) mod_rebuild_all ;;
-    # Таймер: ядро без модуля — заголовки и сборка (force — без паузы после неудачи)
-    autofix) mod_autofix "${1:-}" ;;
-    backups)
-      while IFS= read -r f; do printf '%s\t%s\t%s\n' "$f" "${f##*/}" "$(stat -c %Y "$f")"; done < <(mod_backups) \
-        | api_rows path name time:n ;;
-    rollback)
-      [[ -n "${1:-}" ]] || { _api_usage "module rollback ФАЙЛ"; return; }
-      mod_rollback "$1" ;;
-    *) _api_usage "module report|check|tags|update [ТЕГ] [force]|tools [force]|all|reload|rebuild|autofix [force]|backups|rollback ФАЙЛ" ;;
-  esac
-}
-
-# ── Клиенты ───────────────────────────────────────────────
-_api_clients() {
-  local a="${1:-}" dump
-  shift || true
-  case "$a" in
-    list|"")
-      server_exists || { echo '[]' > "$API_DATA"; return 0; }
-      mktmp dump || return 1
-      awg show "$AWG_IF" dump > "$dump" 2>/dev/null || true
-      py clients-json "$SERVER_CONF" "$dump" "$CLIENT_DIR" "$WARP_PEERS" "$XRAY_PEERS" "$EXITS_PEERS" "$TRAFFIC_DB" > "$API_DATA" ;;
-    bulk) _api_clients_bulk "$@" ;;
-    del) _api_clients_del "$@" ;;
-    export)
-      clients_export || return 1
-      { _kv file "$EXPORT_PATH"; } | api_obj ;;
-    purge-blocked) clients_purge_blocked ;;
-    clean) clients_clean ;;
-    *) _api_usage "clients list|bulk ИМЕНА|ПРЕФИКС:ЧИСЛО [ключ=значение...]|del ИМЯ,ИМЯ...|export|purge-blocked|clean" ;;
-  esac
-}
-
-# clients del a,b,c — как «Удалить → Несколько по именам» в меню: копия
-# awg0.conf рядом, затем по одному. data — список удалённых.
-_api_clients_del() {
-  local n pub names=() gone=() parts=()
-  [[ -n "${1:-}" ]] || { _api_usage "clients del ИМЯ,ИМЯ..."; return; }
-  server_exists || { err "Сервер не создан"; return 1; }
-  IFS=',' read -r -a parts <<< "$1"
-  for n in "${parts[@]}"; do
-    n="${n// /}"
-    [[ -n "$n" ]] && names+=("$n")
-  done
-  cp -a "$SERVER_CONF" "${SERVER_CONF}.pre_delete.$(date +%s)"
-  for n in "${names[@]}"; do
-    pub=$(client_pub "$n")
-    if [[ -z "$pub" ]]; then warn "Нет клиента: $n"; continue; fi
-    client_delete "$pub" && gone+=("$n")
-  done
-  printf '%s\n' "${gone[@]}" | py json-list > "$API_DATA"
-  (( ${#gone[@]} )) || { err "Никого не удалил"; return 1; }
-}
-
-# Разбор «expire= mimicry= dns= mtu=» → переменные _O_*.
-_O_EXPIRE="" _O_MIM="" _O_DNS="" _O_MTU=""
-_api_client_opts() {
-  local kv v
-  _O_EXPIRE="" _O_MIM=server _O_DNS="1.1.1.1, 1.0.0.1" _O_MTU="" _O_ENTRY=""
-  for kv in "$@"; do
-    v="${kv#*=}"
-    case "${kv%%=*}" in
-      expire) if [[ -n "$v" ]]; then
-                _O_EXPIRE=$(_api_ts "$v")
-                [[ "$_O_EXPIRE" =~ ^[0-9]+$ ]] || { err "Срок не распознан: $v"; return 1; }
-                (( _O_EXPIRE > $(date +%s) + 60 )) || { err "Срок уже прошёл: $v"; return 1; }
-              fi ;;
-      mimicry) _O_MIM="$v" ;;
-      dns) valid_dns_list "$v" || { err "dns: IPv4 через запятую"; return 1; }; _O_DNS="$v" ;;
-      mtu) [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 1280 && v <= 1500 )) || { err "mtu: 1280-1500"; return 1; }
-           _O_MTU="$v" ;;
-      entry) [[ "$v" == direct || -n "$(py entry "$SERVER_CONF" get "$v" 2>/dev/null)" ]] \
-               || { err "Точки входа «$v» нет"; return 1; }
-             _O_ENTRY="$v" ;;
-      *) err "Неизвестный параметр: ${kv%%=*}"; return 1 ;;
-    esac
-  done
-}
-
-# clients bulk a,b,c | префикс:число [опции] — мимикрия генерируется один раз.
-_api_clients_bulk() {
-  local spec="${1:-}" names=() parts=() n i prefix count part addr created=()
-  [[ -n "$spec" ]] || { _api_usage "clients bulk ИМЯ,ИМЯ... | ПРЕФИКС:ЧИСЛО [expire=] [mimicry=] [dns=] [mtu=] [entry=]"; return; }
-  shift
-  server_exists || { err "Сервер не создан"; return 1; }
-  _api_client_opts "$@" || return 1
-  if [[ "$spec" =~ ^([A-Za-z0-9_-]{1,27}):([0-9]+)$ ]]; then
-    prefix="${BASH_REMATCH[1]}"; count="${BASH_REMATCH[2]}"
-    (( count >= 1 && count <= 200 )) || { err "Число клиентов: 1-200"; return 1; }
-    i=1
-    while (( ${#names[@]} < count && i < 10000 )); do
-      printf -v n '%s-%03d' "$prefix" "$i"
-      _name_free "$n" && names+=("$n")
-      i=$((i + 1))
-    done
-  else
-    IFS=',' read -r -a parts <<< "$spec"
-    for part in "${parts[@]}"; do
-      n="${part//[[:space:]]/}"
-      [[ -n "$n" ]] || continue
-      if [[ " ${names[*]} " == *" $n "* ]] || ! _name_free "$n"; then warn "Пропущено: $n (занято или недопустимо)"; continue; fi
-      names+=("$n")
-    done
-  fi
-  (( ${#names[@]} )) || { err "Нет имён для создания"; return 1; }
-  [[ -n "$_O_MTU" ]] || _O_MTU=$(conf_iface_get MTU)
-  mimicry_from_spec "$_O_MIM" || return 1
-  for n in "${names[@]}"; do
-    addr=$(free_client_ip) || { warn "Подсеть заполнена — стоп"; break; }
-    client_add "$n" "$addr" "$_O_DNS" "$_O_MTU" "$_O_EXPIRE" || { warn "$n: не создан"; continue; }
-    ok "$n → $addr"
-    created+=("$n")
-  done
-  printf '%s\n' "${created[@]}" | api_list
-  (( ${#created[@]} )) || { err "Ни один клиент не создан"; return 1; }
-  success_box "Создано клиентов: ${#created[@]} из ${#names[@]}"
-}
-
-_api_client() {
-  local a="${1:-}" name="${2:-}" f
-  [[ -n "$name" ]] || { _api_usage "client add|del|rename|conf|mimicry|expire|unexpire|limit|limit-reset|limit-mode|speed|reissue|entry ИМЯ ..."; return; }
-  shift 2
-  case "$a" in
-    add)
-      _api_client_opts "$@" || return 1
-      client_create "$name" "$_O_EXPIRE" "$_O_MIM" "$_O_DNS" "$_O_MTU" || return 1
-      f=$(client_file "$name")
-      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
-    del) client_remove "$name" ;;
-    rename)
-      [[ -n "${1:-}" ]] || { _api_usage "client rename СТАРОЕ НОВОЕ"; return; }
-      client_rename "$name" "$1" ;;
-    conf)
-      f=$(client_file "$name")
-      [[ -f "$f" ]] || { client_no_conf "$name"; return 1; }
-      { _kv name "$name"; _kv file "$f"; _kv size:n "$(stat -c %s "$f")"; _kv text:f "$f"; } | api_obj ;;
-    mimicry)
-      [[ -n "${1:-}" ]] || { _api_usage "client mimicry ИМЯ none|server|профиль[:уровень[:домен[:бюджет]]]"; return; }
-      client_set_mimicry "$name" "$1" || return 1
-      f=$(client_file "$name")
-      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
-    expire)
-      [[ -n "${1:-}" ]] || { _api_usage "client expire ИМЯ unix-время|+30d|+12h|дата"; return; }
-      client_expire_set "$name" "$(_api_ts "$1")" ;;
-    unexpire) client_expire_clear "$name" ;;
-    entry)
-      [[ -n "${1:-}" ]] || { _api_usage "client entry ИМЯ ВХОД|direct"; return; }
-      client_entry_set "$name" "$1" || return 1
-      f=$(client_file "$name")
-      { _kv name "$name"; _kv endpoint "$(client_endpoint "$name")"; _kv file "$f"
-        [[ -f "$f" ]] && _kv text:f "$f"; } | api_obj ;;
-    limit)
-      [[ -n "${1:-}" ]] || { _api_usage "client limit ИМЯ 50G|500M|off [month|total]"; return; }
-      client_limit_set "$name" "$1" "${2:-month}" ;;
-    limit-reset) client_limit_reset "$name" ;;
-    limit-mode)
-      [[ -n "${1:-}" ]] || { _api_usage "client limit-mode ИМЯ block|Мбит/с"; return; }
-      client_limit_mode "$name" "$1" ;;
-    speed)
-      [[ -n "${1:-}" ]] || { _api_usage "client speed ИМЯ Мбит/с|off"; return; }
-      client_speed_set "$name" "$1" ;;
-    reissue)
-      client_reissue "$name" || return 1
-      f=$(client_file "$name")
-      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
-    *) _api_usage "client add|del|rename|conf|mimicry|expire|unexpire|limit|limit-reset|limit-mode|speed|reissue|entry ИМЯ ..." ;;
-  esac
-}
-
-_api_mimicry() {
-  local i id label hint
-  for i in "${MIMICRY_INFO[@]}"; do
-    IFS='|' read -r id label hint <<< "$i"
-    printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)"
-  done | api_rows id label hint domain:b
-}
-
-# ── Трафик по дням ────────────────────────────────────────
-_api_traffic() {
-  local tr wtr name="" days=30
-  case "${1:-}" in
-    daily)
-      # Два аргумента — всегда «ИМЯ|all ДНЕЙ»: имя клиента может быть числом
-      if (( $# >= 3 )); then name="$2"; [[ "$3" =~ ^[0-9]+$ ]] && days="$3"
-      elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then days="$2"
-      else name="${2:-}"; fi
-      [[ "$name" == all ]] && name=""
-      server_exists || { err "Сервер не создан"; return 1; }
-      mktmp tr || return 1
-      awg show "$AWG_IF" transfer > "$tr" 2>/dev/null || true
-      py traffic-daily "$SERVER_CONF" "$TRAFFIC_DB" "$tr" "$name" "$days" > "$API_DATA" ;;
-    now)
-      # Счётчики прямо сейчас — панель считает по ним живую скорость:
-      # клиенты ${AWG_IF} и отдельно клиенты WG + обфускатора (wgobf0)
-      server_exists || { err "Сервер не создан"; return 1; }
-      mktmp tr || return 1
-      mktmp wtr || return 1
-      awg show "$AWG_IF" transfer > "$tr" 2>/dev/null || true
-      if wgobf_installed; then wg show "$WGOBF_IF" transfer > "$wtr" 2>/dev/null || true; fi
-      py traffic-now "$SERVER_CONF" "$tr" "$WGOBF_WG_CONF" "$wtr" > "$API_DATA" ;;
-    *) _api_usage "traffic daily [ИМЯ|all] [ДНЕЙ] | now" ;;
-  esac
-}
-
-# ── Диагностика ───────────────────────────────────────────
-_api_diag() {
-  case "${1:-}" in
-    status) do_status ;;
-    domains) domains_check "$([[ "${2:-}" == ru ]] && echo ru || echo world)" ;;
-    sniff-list) _sniff_candidates | api_rows name endpoint ;;
-    sniff)
-      [[ -n "${2:-}" ]] || { _api_usage "diag sniff ИМЯ"; return; }
-      sniff_client "$2" ;;
-    dpi-hint) do_client_dpi_hint ;;
-    route)
-      [[ -n "${3:-}" ]] || { _api_usage "diag route КЛИЕНТ АДРЕС"; return; }
-      local rows
-      # err пишет в stdout: при отказе он в rows — вернуть его в журнал
-      if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
-      { _kv client "$2"; _kv input "$3"
-        _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == n {print $2; exit}')"
-        _kv rows:j "$(printf '%s\n' "$rows" | py json-rows ip kind dev note)"; } | api_obj ;;
-    *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
-  esac
-}
-
-# ── Бэкапы ────────────────────────────────────────────────
-_api_backup() {
-  local a="${1:-}" p
-  shift || true
-  case "$a" in
-    create)
-      backup_create archive "${1:-}" "${2:-}" || return 1
-      { _kv path "$BACKUP_PATH"; _kv size:n "$(stat -c %s "$BACKUP_PATH")"; } | api_obj ;;
-    list)
-      while IFS= read -r p; do
-        printf '%s\t%s\t%s\t%s\t%s\n' "$p" "${p##*/}" "$([[ -d "$p" ]] && echo 1 || echo 0)" \
-          "$(stat -c %Y "$p")" "$(du -sb "$p" 2>/dev/null | cut -f1)"
-      done < <(_restore_list) | api_rows path name full:b time:n size:n ;;
-    inspect)
-      [[ -n "${1:-}" ]] || { _api_usage "backup inspect ПУТЬ [pass] (pass — пароль в stdin)"; return; }
-      _api_backup_pass "$@"
-      _restore_prepare "$1" || return $?
-      { _kv encrypted:b "$(_b backup_encrypted "$1")"
-        _kv clients:n "$(find "$RESTORE_SRC" -maxdepth 1 -name '*_awg[23].conf' | grep -c . || true)"
-        _kv wgobf:b "$(_b test -d "$RESTORE_SRC/wgobf/etc")"
-        _kv tunnels:b "$(_b test -f "$RESTORE_SRC/tunnels.tar.gz")"
-        _kv warp:b "$(_b test -d "$RESTORE_SRC/warp")"
-        _kv meta:f "$RESTORE_SRC/backup_meta.txt"; } | api_obj ;;
-    restore)
-      [[ -n "${1:-}" ]] || { _api_usage "backup restore ПУТЬ [wgobf] [tunnels] [pass] (pass — пароль в stdin)"; return; }
-      _api_backup_pass "$@"
-      backup_restore "$@" ;;
-    pack)
-      [[ -n "${1:-}" ]] || { _api_usage "backup pack ПУТЬ"; return; }
-      backup_pack "$1" || return 1
-      { _kv path "$PACK_PATH"; _kv name "${PACK_PATH##*/}"; _kv size:n "$(stat -c %s "$PACK_PATH")"
-        _kv encrypted:b "$PACK_ENC"; } | api_obj ;;
-    key)
-      case "${1:-}" in
-        ""|status) { _kv set:b "$(_b backup_key_on)"; _kv iter:n "$BACKUP_ENC_ITER"; } | api_obj ;;
-        set) _api_stdin; backup_key_set < "$API_IN" ;;
-        clear) backup_key_clear ;;
-        *) _api_usage "backup key [status]|set (пароль — stdin)|clear" ;;
-      esac ;;
-    *) _api_usage "backup create [auto [ХРАНИТЬ]]|list|inspect ПУТЬ [pass]|restore ПУТЬ [wgobf] [tunnels] [pass]|pack ПУТЬ|key [status|set|clear]" ;;
-  esac
-}
-
-# Пароль к зашифрованному бэкапу — первой строкой stdin, если среди слов
-# команды есть «pass» (без него stdin не читается: вызов из скрипта с
-# открытым stdin ждал бы его конца)
-_api_backup_pass() {  # слова команды
-  [[ " ${*:2} " == *" pass "* ]] || return 0
-  _api_stdin
-  [[ -s "$API_IN" ]] && RESTORE_PASS="$API_IN"
-  return 0
-}
-
-# ── Туннели ───────────────────────────────────────────────
-_api_tunnels() {
-  local file name ip on
-  case "${1:-}" in
-    status|"")
-      { _kv warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
-        _kv xray "$(_api_tun xray_is_up "$XRAY_CONF")"
-        _kv tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
-        _kv exits "$(_api_tun exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
-        _kv cascade:n "$(cascade_count)"
-        if dns_installed; then _kv dns "$(dns_running && echo up || echo off)"; else _kv dns none; fi
-        _kv active "$(tunnel_conflict none)"
-        _kv rudirect:b "$(_b rudirect_on)"
-        _kv fail_block:b "$(_b tunfail_any_block)"
-        _kv held "$(for n in $TUNFAIL_NAMES; do tunfail_held "$n" && tunfail_label "$n"; done | paste -sd, -)"
-        # Счётчики интерфейсов туннелей (для карточек и сводки панели): есть — поднят
-        _kv ifs:j "$(for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
-                      [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
-                      printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
-                        "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
-                    done | py json-rows iface rx:n tx:n)"; } | api_obj ;;
-    panic) tunnels_panic_reset quiet; ok "Туннели выключены — клиенты идут напрямую" ;;
-    clients)
-      case "${2:-}" in
-        warp) file="$WARP_PEERS" ;; xray) file="$XRAY_PEERS" ;;
-        *) _api_usage "tunnels clients warp|xray"; return ;;
-      esac
-      # Списка ещё нет — туннель при включении возьмёт всех клиентов
-      clients_name_ip | while IFS='|' read -r name ip; do
-        if [[ ! -f "$file" ]] || peers_has "$file" "$ip"; then on=1; else on=0; fi
-        printf '%s\t%s\t%s\n' "$name" "$ip" "$on"
-      done | api_rows name ip on:b ;;
-    client)
-      [[ -n "${3:-}" ]] || { _api_usage "tunnels client warp|xray ИМЯ|all|none [on|off]"; return; }
-      tunnel_client "$2" "$3" "${4:-}" ;;
-    fail)
-      case "${2:-}" in
-        ""|list) tunfail_rows | api_rows name label mode enabled:b up:b held:b ;;
-        set)
-          [[ -n "${4:-}" ]] || { _api_usage "tunnels fail set warp|xray|t2s|exits|all direct|block"; return; }
-          tunfail_set "$3" "$4" ;;
-        *) _api_usage "tunnels fail [list]|set warp|xray|t2s|exits|all direct|block" ;;
-      esac ;;
-    *) _api_usage "tunnels status|panic|clients warp|xray|client warp|xray ИМЯ|all|none [on|off]|fail [list|set ...]" ;;
-  esac
-}
-
-_api_warp() {
-  local a="${1:-}" be
-  shift || true
-  be=$(warp_backend)
-  case "$a" in
-    status)
-      { _kv backend "$be"; _kv up:b "$(_b warp_is_up)"
-        _kv configured:b "$(_b warp_configured)"
-        _kv failed:b "$(_b test -f "$WARP_STATE.failed")"
-        _kv health:b "$(_b unit_active awg-warp-healthcheck.timer)"
-        _kv wg_possible:b "$(_b warp_wg_possible)"; _kv usque_possible:b "$(_b warp_usque_possible)"
-        # Для карточки: интерфейс, адрес Cloudflare, рукопожатие (wg) и счётчики
-        _kv iface "$WARP_IF"
-        _kv endpoint "$([[ "$be" == wg ]] && sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$WARP_CONF" 2>/dev/null | head -1)"
-        _kv hs:n "$(if [[ "$be" == wg ]]; then _n awk 'NR == 1 {print $2}' < <("$(warp_tool)" show "$WARP_IF" latest-handshakes 2>/dev/null); else echo 0; fi)"
-        _kv rx:n "$(_n cat "/sys/class/net/$WARP_IF/statistics/rx_bytes")"
-        _kv tx:n "$(_n cat "/sys/class/net/$WARP_IF/statistics/tx_bytes")"
-        _kv scout "$([[ -x "$WARPSCOUT_BIN" ]] && _warpscout_version)"; } | api_obj
-      warp_status ;;
-    install) if [[ "$be" == wg ]]; then warp_wg_install; else warp_usque_install; fi ;;
-    up) warp_up ;;
-    down) warp_down ;;
-    restart) warp_down quiet; warp_up ;;
-    # Для уведомлений бота: отвечает ли поднятый warp0. С health-check
-    # проверяет он сам — тогда без пинга, кроме «probe ping» (бот ждёт конца
-    # сбоя); failover — клиентов увёл health-check
-    probe)
-      local h=0
-      unit_active awg-warp-healthcheck.timer && h=1
-      { _kv up:b "$(_b warp_is_up)"; _kv health:b "$h"
-        _kv failover:b "$(_b test -f "$WARP_STATE.failed")"
-        if { (( ! h )) || [[ "${1:-}" == ping ]]; } && warp_is_up; then _kv ok:b "$(_b warp_ping)"; fi; } | api_obj ;;
-    health)
-      case "${1:-}" in
-        on) warp_health_on ;; off) warp_health_off; ok "Health-check выключен" ;;
-        *) _api_usage "warp health on|off" ;;
-      esac ;;
-    license)
-      [[ -n "${1:-}" ]] || { _api_usage "warp license КЛЮЧ"; return; }
-      [[ "$be" == wg ]] || { err "Warp+ — только для бэкенда wg"; return 1; }
-      warp_license_set "$1" ;;
-    import)
-      [[ "$be" == wg ]] || { err "Импорт профиля — только для бэкенда wg"; return 1; }
-      _api_stdin
-      [[ -s "$API_IN" ]] || { err "Профиль wgcf-profile.conf передаётся через stdin"; return 1; }
-      warp_import < "$API_IN" ;;
-    endpoint) warp_endpoint_best "${1:-}" ;;
-    scout-update) warpscout_update ;;
-    backend)
-      [[ "${1:-}" =~ ^(wg|usque)$ ]] || { _api_usage "warp backend wg|usque"; return; }
-      warp_set_backend "$1" ;;
-    remove) warp_uninstall ;;
-    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА]|scout-update|backend wg|usque|remove" ;;
-  esac
-}
-
-_api_xray() {
-  local a="${1:-}"
-  shift || true
-  case "$a" in
-    status)
-      { _kv installed:b "$(_b xray_installed)"; _kv up:b "$(_b xray_is_up)"
-        _kv version "$("$XRAY_BIN" version 2>/dev/null | head -1 | awk '{print $2}')"
-        _kv mode "$(xray_state_get tun_mode)"
-        _kv tags:j "$(xray_tags | py json-list)"
-        _kv balancer "$(xray_installed && py xray-balancer-get "$XRAY_CONF" 2>/dev/null || echo off)"
-        _kv main "$(xray_installed && py xray-main-get "$XRAY_CONF" 2>/dev/null)"
-        _kv obs:j "$(xray_installed && py xray-observatory-get "$XRAY_CONF" 2>/dev/null || echo '{}')"
-        _kv per_client:b "$(xray_installed && _b xray_tun_supported || echo 0)"
-        _kv clients:j "$(xray_client_outs | py json-rows name ip out)"
-        # Выходы для карточек: протокол, защита, транспорт, адрес
-        _kv outs:j "$({ xray_installed && py xray-outs "$XRAY_CONF" "$XRAY_SUB_LIST" 2>/dev/null; } \
-                      | py json-rows tag proto sec net host port:n name)"
-        _kv ru:b "$(_b xray_ru_on)"; _kv fail "$(xray_fail)"; _kv sub:b "$(_b xray_sub_on)"; } | api_obj
-      xray_status ;;
-    # Трафик через выход работающего Xray (бот: выход отвалился на ходу).
-    # up — Xray и маршруты клиентов работают; ok — ответ через SOCKS Xray
-    probe)
-      local up=0 ok=0 why=""
-      ip link show "$XRAY_IF" &>/dev/null && unit_active "$XRAY_ROUTING_UNIT" && up=1
-      if (( up )); then why=$(socks_probe "$XRAY_SOCKS") && ok=1; fi
-      { _kv up:b "$up"; _kv ok:b "$ok"; _kv why "$why"; } | api_obj ;;
-    install) xray_install update ;;
-    add)
-      [[ -n "${1:-}" ]] || { _api_usage "xray add ССЫЛКА"; return; }
-      xray_add_link "$1" ;;
-    del)
-      [[ -n "${1:-}" ]] || { _api_usage "xray del ТЕГ"; return; }
-      xray_del_tag "$1" ;;
-    balancer)
-      [[ "${1:-}" =~ ^(random|roundRobin|leastPing|leastLoad|off)$ ]] \
-        || { _api_usage "xray balancer random|roundRobin|leastPing|leastLoad|off"; return; }
-      xray_installed || { err "Xray не установлен"; return 1; }
-      xray_balancer "$1" ;;
-    # Observatory: url|interval|concurrency — только при leastPing/leastLoad
-    observatory)
-      xray_installed || { err "Xray не установлен"; return 1; }
-      case "${1:-}" in
-        ""|get) { _kv obs:j "$(py xray-observatory-get "$XRAY_CONF")"; } | api_obj ;;
-        url|interval|concurrency)
-          [[ -n "${2:-}" ]] || { _api_usage "xray observatory url|interval|concurrency ЗНАЧЕНИЕ"; return; }
-          xray_observatory "$1" "$2" ;;
-        *) _api_usage "xray observatory get|url URL|interval 10s|15s|30s|1m|2m|concurrency on|off" ;;
-      esac ;;
-    main)
-      [[ -n "${1:-}" ]] || { _api_usage "xray main ТЕГ"; return; }
-      xray_main_set "$1" ;;
-    client)
-      [[ -n "${2:-}" ]] || { _api_usage "xray client ИМЯ ТЕГ|default"; return; }
-      xray_client_out "$1" "$2" ;;
-    up) xray_up ;;
-    down) xray_down ;;
-    restart) xray_restart ;;
-    ru)
-      [[ "${1:-}" =~ ^(on|off)$ ]] || { _api_usage "xray ru on|off"; return; }
-      xray_ru_set "$1" ;;
-    ru-update) xray_ru_update ;;
-    sub) _api_xray_sub "$@" ;;
-    diag) xray_diagnose ;;
-    fix) xray_fix ;;
-    remove) xray_uninstall ;;
-    *) _api_usage "xray status|probe|install|add ССЫЛКА|del ТЕГ|balancer СТРАТЕГИЯ|observatory …|main ТЕГ|client ИМЯ ТЕГ|default|up|down|restart|ru on|off|ru-update|sub …|diag|fix|remove" ;;
-  esac
-}
-
-# Подписка Xray. set — адрес первой строкой stdin; insecure — согласие на http
-_api_xray_sub() {
-  local a="${1:-status}" url=""
-  shift || true
-  case "$a" in
-    status)
-      local upd every; upd=$(_xsub_num UPDATED); every=$(xray_sub_every)
-      { _kv set:b "$(_b xray_sub_on)"; _kv site "$(xray_sub_on && xray_sub_site)"
-        _kv insecure:b "$( [[ "$(_xsub_get INSECURE)" == 1 ]] && echo 1 || echo 0)"
-        _kv title "$(_xsub_get TITLE)"; _kv count:n "$(_xsub_num COUNT)"; _kv skipped:n "$(_xsub_num SKIPPED)"
-        _kv updated:n "$upd"; _kv checked:n "$(_xsub_num CHECKED)"; _kv error "$(_xsub_get ERROR)"
-        _kv every:n "$every"; _kv next:n "$( (( upd )) && echo $(( upd + every * 3600 )) || echo 0)"
-        _kv up:n "$(_xsub_num UP)"; _kv down:n "$(_xsub_num DOWN)"; _kv total:n "$(_xsub_num TOTAL)"
-        _kv expire:n "$(_xsub_num EXPIRE)"; } | api_obj ;;
-    set)
-      _api_stdin
-      IFS= read -r url < "$API_IN" || true
-      url="${url%$'\r'}"; url="${url#"${url%%[![:space:]]*}"}"; url="${url%"${url##*[![:space:]]}"}"
-      [[ -n "$url" ]] || { err "Адрес подписки передаётся первой строкой stdin"; return 1; }
-      xray_sub_set "$url" "${1:-}" ;;
-    update) xray_sub_update "${1:-}" ;;
-    off) xray_sub_off ;;
-    *) _api_usage "xray sub [status]|set [insecure] (адрес — stdin)|update|off" ;;
-  esac
-}
-
-_api_t2s() {
-  case "${1:-}" in
-    status) { _kv up:b "$(_b t2s_is_up)"; _kv proxy "$(t2s_proxy)"; } | api_obj ;;
-    up) t2s_up "${2:-}" ;;
-    down) t2s_down ;;
-    remove) t2s_uninstall ;;
-    *) _api_usage "t2s status|up [IP:ПОРТ]|down|remove" ;;
-  esac
-}
-
-_api_exits() {
-  local a="${1:-}" n
-  shift || true
-  case "$a" in
-    status)
-      { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"
-        _kv balancer "$(exits_state_get balancer)"; _kv single "$(exits_state_get single_exit)"
-        _kv order:j "$(exits_order | py json-list)"; _kv active "$(exits_is_up && exits_shared_now)"
-        _kv watch:b "$(_b unit_active "$EXITS_HEALTH_TIMER")"; _kv block:b "$(_b tunfail_block exits)"
-        _kv nodes:j "$(exits_node_rows | py json-rows name up:b endpoint hs:n rx:n tx:n proto health since:n why)"; } | api_obj
-      # Проверка выхода в интернет через каждую ноду (до 5 с на ноду) — только по
-      # «exits status check», для экрана exit-нод: список клиентов, обзор и туннели
-      # зовут status на каждом открытии и ждать её не должны
-      exits_status; exits_list "$([[ "${1:-}" == check ]] || echo fast)" ;;
-    add)
-      [[ -n "${1:-}" ]] || { _api_usage "exits add ИМЯ < конфиг"; return; }
-      _api_stdin
-      [[ -s "$API_IN" ]] || { err "Конфиг ноды передаётся через stdin"; return 1; }
-      exits_node_add "$1" "$API_IN" || return 1
-      exits_reapply ;;
-    del)
-      [[ -n "${1:-}" ]] || { _api_usage "exits del ИМЯ"; return; }
-      exits_node_del "$1" ;;
-    up) exits_up "${1:-}" ;;
-    down) exits_down ;;
-    balance)
-      [[ -n "${1:-}" ]] || { _api_usage "exits balance single НОДА|ecmp"; return; }
-      exits_balance "$1" "${2:-}" ;;
-    order)
-      [[ -n "${1:-}" ]] || { _api_usage "exits order НОДА [НОДА...]"; return; }
-      exits_set_order "$@" ;;
-    mode) exits_mode "${1:-}" ;;
-    client)
-      # all / none без второго аргумента — все клиенты; с ним — клиент с таким именем
-      [[ "${1:-}" == all || "${1:-}" == none || -n "${2:-}" ]] || { _api_usage "exits client ИМЯ off|shared|НОДА | all | none"; return; }
-      exits_client "$1" "${2:-}" ;;
-    *) _api_usage "exits status [check]|add ИМЯ (stdin)|del ИМЯ|up [all|peers]|down|mode all|peers|balance single НОДА|ecmp|order НОДА...|client ИМЯ off|shared|НОДА|all|none" ;;
-  esac
-}
-
-_api_cascade() {
-  local a="${1:-}" p in dst out cm on
-  shift || true
-  case "$a" in
-    list)
-      cascade_rules | while IFS='|' read -r p in dst out cm; do
-        on=0
-        grep -qE -- "$(cascade_tag "$p" "$in")\"?( |$)" <<< "$(iptables-save -t nat 2>/dev/null)" && on=1
-        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$in" "$dst" "$out" "$cm" "$on"
-      done | api_rows proto in:n dst out:n comment applied:b ;;
-    add)
-      [[ -n "${3:-}" ]] || { _api_usage "cascade add udp|tcp|both ПОРТ IP [ПОРТ_ЦЕЛИ] [КОММЕНТАРИЙ]"; return; }
-      cascade_rule_add "$1" "$2" "$3" "${4:-$2}" "${*:5}" ;;
-    del)
-      [[ -n "${2:-}" ]] || { _api_usage "cascade del udp|tcp ПОРТ"; return; }
-      cascade_rule_del "$1" "$2" ;;
-    reapply) cascade_reapply ;;
-    clear) cascade_clear ;;
-    remove) cascade_uninstall quiet ;;
-    diag) cascade_diagnose ;;
-    *) _api_usage "cascade list|add ...|del ПРОТО ПОРТ|reapply|clear|remove|diag" ;;
-  esac
-}
-
-# РФ напрямую: клиенты в туннеле — к сетям России мимо него.
-_api_rudirect() {
-  local a="${1:-}" p b e
-  shift || true
-  case "$a" in
-    ""|status)
-      read -r p b <<< "$(rudirect_counters)"
-      { _kv enabled:b "$(_b rudirect_on)"; _kv active:b "$(_b rudirect_rules_ok)"
-        read -r -a e <<< "$(_rud_get ENTRIES)"
-        _kv ru:n "${e[0]:-0}"; _kv mine:n "${e[1]:-0}"; _kv excl:n "${e[2]:-0}"
-        _kv updated:n "$(_rud_get UPDATED)"; _kv src "$(_rud_get SRC)"; _kv error "$(_rud_get ERROR)"
-        _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
-        _kv direct:j "$(rudirect_list direct | py json-list)"
-        _kv tunnel:j "$(rudirect_list tunnel | py json-list)"
-        _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
-        _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
-    on) rudirect_enable ;;
-    off) rudirect_disable ;;
-    update) rudirect_update ;;
-    repair) rudirect_repair ;;
-    tg) rudirect_tg_set "${1:-}" ;;
-    add)
-      [[ -n "${2:-}" ]] || { _api_usage "rudirect add direct|tunnel АДРЕС"; return; }
-      rudirect_list_add "$1" "$2" ;;
-    del)
-      [[ -n "${2:-}" ]] || { _api_usage "rudirect del direct|tunnel АДРЕС|all"; return; }
-      rudirect_list_del "$1" "$2" ;;
-    *) _api_usage "rudirect status|on|off|update|repair|tg on|off|add direct|tunnel АДРЕС|del direct|tunnel АДРЕС|all" ;;
-  esac
-}
-
-# Точки входа (каскад). Строка с пустым именем — «напрямую», первая в списке.
-# check — итог последней проверки (ok|fail|unknown, пусто — не проверялся):
-# по нему бот и панель решают, можно ли выдавать вход клиентам.
-_api_entry() {
-  local a="${1:-}"
-  shift || true
-  case "$a" in
-    ""|list)
-      server_exists || { err "Сервер не создан"; return 1; }
-      { printf '\t%s\t%s\t%s\tok\t0\n' "$(entry_direct)" "$(py entry "$SERVER_CONF" direct | grep -c . || true)" \
-          "$([[ -z "$(entry_default_get)" ]] && echo 1 || echo 0)"
-        _entry_rows_checked; } | api_rows name addr clients:n default:b check checked:n ;;
-    clients)
-      [[ -n "${2:-}" ]] || { _api_usage "entry clients ИМЯ|direct КЛИЕНТ,КЛИЕНТ..."; return; }
-      entry_assign_clients "$1" "$2" || return 1
-      cut -f1 <<< "$ENTRY_OUT" | api_list ;;
-    add)
-      [[ -n "${2:-}" ]] || { _api_usage "entry add ИМЯ ХОСТ:ПОРТ"; return; }
-      entry_add "$1" "$2" ;;
-    add-ipv6)
-      entry_add_ipv6 "${1:-}" || return 1
-      { _kv name "$ENTRY_NAME"; _kv addr "$(py entry "$SERVER_CONF" get "$ENTRY_NAME")"; } | api_obj ;;
-    set)
-      [[ -n "${2:-}" ]] || { _api_usage "entry set ИМЯ ХОСТ:ПОРТ"; return; }
-      entry_set "$1" "$2" ;;
-    del)
-      [[ -n "${1:-}" ]] || { _api_usage "entry del ИМЯ"; return; }
-      entry_del "$1" ;;
-    check)
-      [[ -n "${1:-}" ]] || { _api_usage "entry check ИМЯ"; return; }
-      entry_check "$1" ;;
-    default)
-      [[ -n "${1:-}" ]] || { _api_usage "entry default ИМЯ|direct"; return; }
-      entry_default "$1" ;;
-    all)
-      [[ -n "${1:-}" ]] || { _api_usage "entry all ИМЯ|direct"; return; }
-      entry_assign_all "$1" ;;
-    *) _api_usage "entry list|add ИМЯ ХОСТ:ПОРТ|add-ipv6 [ИМЯ]|set ИМЯ ХОСТ:ПОРТ|del ИМЯ|check ИМЯ|default ИМЯ|direct|all ИМЯ|direct|clients ИМЯ|direct A,B" ;;
-  esac
-}
-
-_api_dns() {
-  local a="${1:-}" i
-  shift || true
-  case "$a" in
-    status)
-      { _kv installed:b "$(_b dns_installed)"; _kv running:b "$(_b dns_running)"
-        _kv intercept:b "$(_b dns_rules_ok)"
-        _kv upstream "$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)"
-        _kv presets:j "$(for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows names label)"
-        _kv popular:j "$(for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | py json-rows name label)"
-      } | api_obj
-      dns_status ;;
-    install) dns_install "${1:-}" ;;
-    restart) dns_restart ;;
-    upstream)
-      [[ -n "${1:-}" ]] || { _api_usage "dns upstream ИМЯ[,ИМЯ...]"; return; }
-      dns_set_upstream "$*" ;;
-    remove) dns_uninstall "${1:-}" ;;
-    *) _api_usage "dns status|install [force]|restart|upstream ИМЕНА|remove [purge]" ;;
-  esac
-}
-
-_api_wgobf() {
-  local a="${1:-}" name dir f dump now pub ip hs rx tx u="" uout=""
-  shift || true
-  case "$a" in
-    status)
-      # ufw медленный (Python) — один вызов на все порты
-      wgobf_installed && { uout=$(ufw_status_text); u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout"); }
-      { _kv installed:b "$(_b wgobf_installed)"; _kv running:b "$(_b wgobf_running)"
-        _kv version "$WGOBF_VERSION"
-        if wgobf_installed; then
-          _kv endpoint "$(wgobf_get ENDPOINT):$(wgobf_get PORT)"; _kv masking "$(wgobf_get MASKING)"
-          _kv clean:b "$(wgobf_get ALLOW_CLEAN)"; _kv clients:n "$(wgobf_clients | grep -c . || true)"
-          # off — UFW выключен; closed — включён, а порт обфускатора не открыт
-          _kv ufw "$u"
-          # Выход для всех и новых клиентов и туннели на выбор: none | off | up,
-          # свои выходы Xray (если Xray их умеет) и exit-ноды
-          _kv route "$(r=$(wgobf_get ROUTE); echo "${r:-direct}")"
-          _kv warp "$(if warp_is_up; then echo up; elif warp_configured; then echo off; else echo none; fi)"
-          _kv xray "$(if ! xray_installed; then echo none; elif xray_is_up; then echo up; else echo off; fi)"
-          _kv xray_tags:j "$({ xray_installed && xray_tun_supported && xray_tags; } | py json-list)"
-          _kv exits "$(if [[ -z "$(exits_nodes)" ]]; then echo none; elif exits_is_up; then echo up; else echo off; fi)"
-          _kv exit_nodes:j "$(exits_nodes | py json-list)"
-          # Основной профиль (max-dummy, idle-timeout), профили, профиль новых и IPv6 в туннеле
-          _wgobf_preset main; _kv dummy:n "$PP_DUMMY"; _kv idle:n "$PP_IDLE"
-          _kv default "$(wgobf_default_preset)"; _kv ph_version "$WGOBF_PH_VERSION"
-          _kv presets:j "$(_api_wgobf_presets "$uout" | py json-rows name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw)"
-          _kv ipv6:b "$([[ "$(wgobf_get IPV6)" == 1 ]] && echo 1 || echo 0)"; _kv net6 "$(wgobf_get NET6)"
-          _kv ipv6_why "$(wgobf_ipv6_why 2>/dev/null || true)"
-        fi; } | api_obj
-      wgobf_installed && wgobf_status "$u" "$uout"
-      return 0 ;;
-    install) wgobf_install_opts "$@" ;;
-    presets)
-      wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
-      _api_wgobf_presets "$(ufw_status_text)" | api_rows name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw ;;
-    preset)
-      a="${1:-}"; shift || true
-      case "$a" in
-        add) wgobf_preset_add "$@" ;; set) wgobf_preset_set "$@" ;;
-        del) wgobf_preset_del "${1:-}" ;; default) wgobf_preset_default "${1:-}" ;;
-        key) wgobf_rotate_key "${1:-}" ;;
-        *) _api_usage "wgobf preset add|set ИМЯ [port=] [masking=STUN|NONE|MEDIA] [obfb=] [dummy=] [idle=]|del|default|key ИМЯ" ;;
-      esac ;;
-    assign) wgobf_assign "${1:-}" "${2:-}" ;;
-    ipv6) wgobf_ipv6 "${1:-}" ;;
-    clients)
-      wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
-      dump=$(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true); now=$(date +%s)
-      while IFS= read -r name; do
-        pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name")
-        # Рукопожатие и трафик с подъёма wgobf0 (счётчики WireGuard)
-        hs="" rx="" tx=""          # у нового клиента строки в dump нет: прошлый не тянется
-        read -r hs rx tx < <(awk -v k="$pub" '$1 == k {print $5, $6, $7; exit}' <<< "$dump") || true
-        [[ "${hs:-}" =~ ^[0-9]+$ ]] && (( hs > 0 )) && hs=$((now - hs)) || hs=""
-        [[ "${rx:-}" =~ ^[0-9]+$ ]] || rx=0; [[ "${tx:-}" =~ ^[0-9]+$ ]] || tx=0
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$(wgobf_route_of "$ip")" \
-          "$(wgobf_client_preset "$name")" "$pub" "$(wgobf_client_ip6 "$name")"
-      done < <(wgobf_clients) | api_rows name ip ago:n rx:n tx:n route preset pub ip6 ;;
-    route) wgobf_route_set "${1:-}" "${2:-}" ;;
-    rename)
-      [[ -n "${1:-}" && -n "${2:-}" ]] || { _api_usage "wgobf rename СТАРОЕ НОВОЕ"; return; }
-      wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
-      wgobf_rename_client "$1" "$2" ;;
-    add|del|bundle)
-      name="${1:-}"
-      [[ -n "$name" ]] || { _api_usage "wgobf $a ИМЯ"; return; }
-      wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
-      case "$a" in
-        add) wgobf_add_client "$name" "${2:-}" || return 1 ;;
-        del) wgobf_delete_client "$name"; return ;;
-        bundle) grep -qxF -- "$name" <<< "$(wgobf_clients)" || { err "Клиента $name нет"; return 1; } ;;
-      esac
-      dir="$WGOBF_CLIENTS/$name"
-      wgobf_bundle_fresh "$name" || return 1
-      { _kv name "$name"; _kv dir "$dir"; _kv phobos:f "$dir/phobos-link.txt"
-        _kv preset "$(wgobf_client_preset "$name")"; _kv pub "$(wgobf_client_pub "$name")"
-        _kv files:j "$(for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
-                          [[ -f "$dir/$f" ]] && printf '%s\t%s\n' "$f" "$dir/$f"
-                        done | py json-rows name path)"; } | api_obj ;;
-    restart) wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
-             wgobf_restart && ok "Перезапущено" ;;
-    masking) wgobf_set_masking "${1:-}" ;;
-    clean) wgobf_set_clean "${1:-}" ;;
-    rotate-key) wgobf_rotate_key ;;
-    remove) wgobf_remove quiet ;;
-    *) _api_usage "wgobf status|install [ключ=значение...]|clients|add ИМЯ [ПРОФИЛЬ]|del|bundle ИМЯ|rename СТАРОЕ НОВОЕ|route ИМЯ|all direct|warp|xray[:выход]|exits[:нода]|restart|masking STUN|NONE|clean 0|1|rotate-key|presets|preset ...|assign КЛИЕНТ ПРОФИЛЬ|ipv6 on|off|remove" ;;
-  esac
-}
-
-# Профили: основной первым — имя, порт, маскировка, obfuscate-bytes (в конфигах),
-# max-dummy, idle, движок, служба работает, клиентов, порт в UFW (off|open|closed)
-_api_wgobf_presets() {  # вывод ufw status
-  local p u
-  for p in main $(wgobf_presets); do
-    _wgobf_preset "$p" || continue
-    if [[ "$p" == main ]]; then u="$WGOBF_UNIT"; else u=$(_wgobf_preset_unit "$p"); fi
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$PP_PORT" "$PP_MASK" "$PP_EOBFB" "$PP_DUMMY" "$PP_IDLE" \
-      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "$(_wgobf_preset_clients "$p" | grep -c . || true)" \
-      "$(ufw_port_state "$PP_PORT/udp" "${1:-}")"
-  done
-}
-
-# ── Обновление, бот, удаление ─────────────────────────────
-_api_update() {
-  local a="${1:-}" v c
-  shift || true
-  case "$a" in
-    status)
-      v=$(update_available || true)
-      { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
-        _kv available "$v"; } | api_obj ;;
-    check)
-      v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
-      { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
-        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"; } | api_obj
-      info "Текущая: $VERSION, в канале: $v" ;;
-    install)
-      update_fetch || return 1
-      update_install "${1:-}" || return 1
-      # Служебные скрипты перегенерирует уже новая версия
-      v="$SCRIPT_PATH"; [[ -f "$v" ]] || v="$API_SELF"
-      "$v" api version >/dev/null 2>&1 || true
-      { _kv version "$UPDATE_NEW"; } | api_obj ;;
-    channel)
-      update_channel_set "${1:-}" || return 1
-      ok "Канал: $(update_channel_label)" ;;
-    changelog)
-      update_changelog_fetch || { err "Список изменений недоступен ($UPDATE_REPO)"; return 1; }
-      # В CHANGELOG канала версия новее, чем помнит кэш проверки (он живёт до
-      # часа), — спросить канал сейчас: иначе «Доступна» и кнопка показали бы
-      # прошлую версию, а обновление поставило бы новую
-      v=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' <<< "$UPDATE_CHANGELOG" | cut -c4-)
-      c=$(awk '{print $1; exit}' "$UPDATE_CACHE" 2>/dev/null)
-      [[ "$c" =~ ^v?[0-9]+\.[0-9]+ ]] || c="v0.0.0"
-      if [[ -n "$v" ]] && (( 10#$(ver_num "$v") > 10#$(ver_num "$c") )); then update_peek >/dev/null || true; fi
-      py changelog-json "$VERSION" "$(update_available || true)" <<< "$UPDATE_CHANGELOG" > "$API_DATA" ;;
-    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog" ;;
-  esac
-}
-
-_api_bot() {
-  local a="${1:-}" line
-  shift || true
-  case "$a" in
-    status)
-      { _kv installed:b "$(_b bot_installed)"; _kv active:b "$(_b unit_active "$BOT_UNIT")"
-        _kv version "$(bot_version)"; _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
-    restart) unit_active "$BOT_UNIT" || { err "Бот не запущен"; return 1; }; bot_restart ;;
-    update) bot_installed || { err "Бот не установлен"; return 1; }; bot_install ;;
-    proxy)
-      case "${1:-}" in
-        get) { _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
-        check)
-          line=$(bot_proxy_get)
-          [[ -n "$line" ]] || { info "Прокси не задан — бот ходит напрямую"; return 0; }
-          if bot_proxy_probe "$line"; then ok "Через прокси Telegram отвечает"
-          else err "Через прокси Telegram не отвечает"; return 1; fi ;;
-        candidates)
-          while IFS= read -r line; do
-            printf '%s\t%s\t%s\n' "${line%%|*}" "${line#*|}" "$([[ "$line" == *"НЕ отвечает" ]] && echo 0 || echo 1)"
-          done < <(_bot_proxy_candidates) | api_rows url label ok:b ;;
-        set)
-          [[ -n "${2:-}" ]] || { _api_usage "bot proxy set URL [force]"; return; }
-          bot_proxy_set "$2" "${3:-}" ;;
-        clear) bot_proxy_set "" ;;
-        *) _api_usage "bot proxy get|check|candidates|set URL [force]|clear" ;;
-      esac ;;
-    webapp)
-      case "${1:-}" in
-        get) { _kv port "$(webapp_port)"; _kv url "$(webapp_url || true)"; } | api_obj ;;
-        port) webapp_port_set "${2:-}" ;;
-        *) _api_usage "bot webapp get|port ПОРТ|off" ;;
-      esac ;;
-    uninstall) bot_uninstall quiet ;;
-    *) _api_usage "bot status|restart|update|proxy ...|webapp ...|uninstall" ;;
-  esac
-}
-
-# ── HTTPS-сертификат ──────────────────────────────────────
-_api_cert() {
-  local a="${1:-status}"
-  shift || true
-  case "$a" in
-    status)
-      { _kv installed:b "$(_b cert_installed)"; _kv kind "$(cert_get kind)"; _kv name "$(cert_get name)"
-        _kv source "$(cert_get source)"
-        _kv expires:n "$(cert_expires)"; _kv renew:b "$(_b unit_enabled "$CERT_TIMER")"
-        _kv port80 "$(cert_port80_holder)"; _kv port80_unit "$(cert_port80_unit)"
-        _kv found:n "$(cert_find | grep -c . || true)"; _kv ip "$(public_ip_cached)"; } | api_obj ;;
-    find) cert_find | api_rows name source cert key expires:n ;;
-    use)
-      [[ -n "${1:-}" ]] || { _api_usage "cert use ПУТЬ_СЕРТИФИКАТА (из cert find)"; return; }
-      cert_use "$1" && webapp_fw ;;
-    issue) cert_issue "$@" && webapp_fw ;;
-    remove) cert_remove ;;
-    *) _api_usage "cert status|find|use ПУТЬ|issue ip [pause]|issue domain ИМЯ [pause]|remove" ;;
-  esac
-}
-
-# ── Веб-панель ────────────────────────────────────────────
-# Пароль в ответе — только новый, сгенерированный здесь (install, password):
-# на сервере лежит лишь его хеш, прежний показать нельзя.
-_api_web_access() {
-  { _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv password "${WEB_PASS_SHOWN:-}"; } | api_obj
-}
-
-_api_web() {
-  local a="${1:-status}"
-  shift || true
-  case "$a" in
-    status)
-      { _kv installed:b "$(_b web_installed)"; _kv active:b "$(_b web_active)"
-        if web_installed; then
-          _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv port:n "$(web_conf_get WEB_PORT)"
-          # Доступ: all | ip | vpn, список адресов и адрес панели изнутри VPN
-          _kv access "$(web_access_mode)"; _kv allow:j "$(web_access_allow | py json-list)"
-          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; _kv vpn_nets:j "$(web_vpn_nets | py json-list)"
-        fi
-        _kv cert:b "$(_b cert_installed)"; _kv cert_name "$(cert_get name)"; _kv cert_expires:n "$(cert_expires)"
-      } | api_obj ;;
-    install)
-      web_installed && { err "Веб-панель уже установлена — новый пароль: web password"; return 1; }
-      web_install_auto && _api_web_access ;;
-    password) web_password_new && _api_web_access ;;
-    path) web_path_new && _api_web_access ;;
-    restart|start)
-      web_installed || { err "Веб-панель не установлена"; return 1; }
-      web_restart ;;
-    stop) web_stop ;;
-    access) web_access_set "$@" ;;
-    remove) web_installed || { err "Веб-панель не установлена"; return 1; }; web_remove quiet ;;
-    *) _api_usage "web status|install|password|path|restart|start|stop|access all|vpn|ip АДРЕС...|remove" ;;
-  esac
-}
-
-# ── Антисканер ────────────────────────────────────────────
-_api_antiscan_lists() {  # id<TAB>подпись<TAB>включён<TAB>записей
-  local id file label min n on f
-  while IFS=$'\t' read -r id file label min; do
-    f="$ANTISCAN_DIR/lists/$id.list" n=0 on=0
-    [[ -f "$f" ]] && n=$(( $(_antiscan_parse 4 < "$f" | wc -l) + $(_antiscan_parse 6 < "$f" | wc -l) ))
-    [[ " $(_antiscan_enabled_lists) " == *" $id "* ]] && on=1
-    printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$on" "$n"
-  done < <(_antiscan_lists)
-}
-
-_api_antiscan() {
-  local a="${1:-status}" e on=0
-  shift || true
-  case "$a" in
-    status)
-      read -r -a e <<< "$(_antiscan_get ENTRIES)"
-      antiscan_on && on=1
-      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b antiscan_rules_ok || echo 0)"
-        _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
-        _kv updated:n "$(_antiscan_get UPDATED)"; _kv error "$(_antiscan_get ERROR)"
-        _kv dropped:n "$( (( on )) && antiscan_dropped || echo 0)"
-        _kv lists:j "$(_api_antiscan_lists | py json-rows id name on:b entries:n)"
-        _kv top:j "$( (( on )) && antiscan_top 5 | py json-rows packets:n net org || echo '[]')"
-        _kv allow:j "$(_antiscan_allow_rows | py json-list)"
-        _kv ssh:j "$(_antiscan_ssh_peers | py json-list)"
-      } | api_obj ;;
-    on) antiscan_enable ;;
-    off) antiscan_disable ;;
-    update) antiscan_update ;;
-    lists) antiscan_lists_set "$@" ;;
-    allow) antiscan_allow "$@" ;;
-    *) _api_usage "antiscan status|on|off|update|lists scan,skipa,gov|allow add|del АДРЕС" ;;
-  esac
-}
-
-# ── VK и Max мимо VPN ─────────────────────────────────────
-_api_vkblock() {
-  local a="${1:-status}" e on=0
-  shift || true
-  case "$a" in
-    status)
-      read -r -a e <<< "$(_vkblock_get ENTRIES)"
-      vkblock_on && on=1
-      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b vkblock_rules_ok || echo 0)"
-        _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
-        _kv updated:n "$(_vkblock_get UPDATED)"; _kv error "$(_vkblock_get ERROR)"
-        _kv dropped:n "$( (( on )) && vkblock_dropped || echo 0)"
-      } | api_obj ;;
-    on) vkblock_enable ;;
-    off) vkblock_disable ;;
-    update) vkblock_update ;;
-    *) _api_usage "vkblock status|on|off|update" ;;
-  esac
-}
-
-# ── РФ мимо VPN ───────────────────────────────────────────
-_api_rublock() {
-  local a="${1:-status}" on=0
-  shift || true
-  case "$a" in
-    status)
-      rublock_on && on=1
-      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b rublock_rules_ok || echo 0)"
-        _kv nets:n "$(_rublock_get ENTRIES)"
-        _kv updated:n "$(_rublock_get UPDATED)"; _kv src "$(_rublock_get SRC)"; _kv error "$(_rublock_get ERROR)"
-        _kv blocked:n "$( (( on )) && rublock_blocked || echo 0)"
-        _kv rudirect:b "$(_b rudirect_on)"
-        _kv home:b "$(_b test "$(server_country)" = RU)"
-      } | api_obj ;;
-    on) rublock_enable ;;
-    off) rublock_disable ;;
-    update) rublock_update ;;
-    *) _api_usage "rublock status|on|off|update" ;;
-  esac
-}
-
-# ── Почта: порт 25 ────────────────────────────────────────
-_api_smtpblock() {
-  local a="${1:-status}" on=0
-  shift || true
-  case "$a" in
-    status)
-      smtpblock_on && on=1
-      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b smtpblock_rules_ok || echo 0)"
-        _kv dropped:n "$( (( on )) && smtpblock_dropped || echo 0)"
-      } | api_obj ;;
-    on) smtpblock_enable ;;
-    off) smtpblock_disable ;;
-    *) _api_usage "smtpblock status|on|off" ;;
-  esac
-}
-
-# ── Перенос из Amnezia (Docker) ───────────────────────────
-# Страна сервера (флаг в шапке панели): вручную или снова по геосервисам;
-# refresh — спросить геосервисы сейчас, не дожидаясь суток
-_api_country() {
-  local a="${1:-}"
-  case "$a" in
-    set) [[ -n "${2:-}" ]] || { _api_usage "country set КОД|auto"; return; }
-         country_set "$2" ;;
-    refresh) country_refresh
-             { _kv country "$(server_country)"; _kv country_auto "$(country_auto)"; _kv votes "$(country_votes)"; } | api_obj
-             info "По геосервисам: $(country_auto || true) ($(country_votes || true))" ;;
-    *) _api_usage "country set КОД|auto | refresh" ;;
-  esac
-}
-
-_api_amnezia() {
-  local a="${1:-status}" c running=0
-  case "$a" in
-    status)
-      c=$(amnezia_container) || c=""
-      [[ -n "$c" ]] && amnezia_running "$c" && running=1
-      { _kv container "$c"; _kv running:b "$running"; _kv migrated:b "$(_b amnezia_migrated)"
-        _kv server:b "$(_b server_exists)"; } | api_obj ;;
-    scan) amnezia_scan_json > "$API_DATA" ;;
-    migrate) amnezia_migrate ;;
-    revert) amnezia_revert ;;
-    remove) amnezia_remove ;;
-    *) _api_usage "amnezia status|scan|migrate|revert|remove" ;;
-  esac
-}
-
-_api_uninstall() {
-  local o
-  for o in "$@"; do [[ "$o" =~ ^(bot|wgobf|web|self)$ ]] || { _api_usage "uninstall [bot] [wgobf] [web] [self]"; return; }; done
-  uninstall_all "$@"
-}
-
-# ── Журналы ───────────────────────────────────────────────
-_api_log() {
-  local name="${1:-}" n="${2:-60}" file="" unit="" u units=()
-  [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 500 )) || n=60
-  case "$name" in
-    manager) file="$LOG_FILE" ;;         install) file="$INSTALL_LOG" ;;
-    module) file="$MOD_LOG" ;;           expire) file="$EXPIRE_LOG" ;;
-    cascade) file="$CASCADE_LOG" ;;      warp-health) file="$WARP_HEALTH_LOG" ;;
-    dns-health) file="$DNS_HEALTH_LOG" ;; usque) file="$USQUE_LOG" ;;
-    awg) unit="awg-quick@$AWG_IF" ;;     warp) unit=awg-warp.service ;;
-    xray) unit="$XRAY_UNIT $XRAY_ROUTING_UNIT" ;; xray-routing) unit="$XRAY_ROUTING_UNIT" ;;
-    tun2socks) unit="$T2S_UNIT" ;;       exits) unit="$EXITS_UNIT" ;;
-    dns) unit="$DNS_UNIT" ;;
-    # Обфускатор — основной и службы профилей одним журналом
-    wgobf) unit="$WGOBF_UNIT"; for u in $(wgobf_presets); do unit+=" $(_wgobf_preset_unit "$u")"; done ;;
-    bot) unit="$BOT_UNIT" ;;             web) file="$WEB_LOG" ;;
-    antiscan) file="$ANTISCAN_LOG" ;;   vkblock) file="$VKBLOCK_LOG" ;;
-    rublock) file="$RUBLOCK_LOG" ;;
-    rudirect) file="$RUDIRECT_LOG" ;;   tunfail) file="$TUNFAIL_LOG" ;;
-    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail [строк]"; return ;;
-  esac
-  if [[ -n "$file" ]]; then
-    [[ -f "$file" ]] || { info "Журнала $file нет"; return 0; }
-    tail -n "$n" "$file"
-  else
-    # Несколько служб (Xray и его маршруты) — одним журналом, по времени
-    for u in $unit; do units+=(-u "$u"); done
-    journalctl "${units[@]}" -n "$n" --no-pager 2>/dev/null || { info "Журнал $unit недоступен"; return 0; }
-  fi
-}
-
-# ── Фоновые задачи ────────────────────────────────────────
-_api_job_unit() { echo "awg2-job-$1"; }
-
-_api_job_start() {
-  local id dir unit envs=()
-  (( $# )) || { _api_usage "job start КОМАНДА [аргументы]"; return; }
-  [[ "$1" == job ]] && { err "Задача не запускает задачи"; return 2; }
-  mkdir -p "$API_JOBS" && chmod 700 "$API_JOBS"
-  # Старые завершённые задачи — через 3 дня
-  find "$API_JOBS" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true
-  id="$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $((RANDOM % 65536)))"
-  dir="$API_JOBS/$id"
-  mkdir -m 700 "$dir" || return 1
-  printf '%s\0' "$@" > "$dir/cmd"
-  if _api_wants_stdin "$@"; then _api_stdin; cp "$API_IN" "$dir/stdin"; fi
-  : > "$dir/log"
-  unit=$(_api_job_unit "$id")
-  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"; } | py json-kv > "$dir/meta.json"
-  [[ -n "${AWG2_UPDATE_CHANNEL:-}" ]] && envs+=("--setenv=AWG2_UPDATE_CHANNEL=$AWG2_UPDATE_CHANNEL")
-  if command -v systemd-run &>/dev/null \
-     && systemd-run --unit="$unit" --collect --quiet --description="awg2: $*" ${envs[@]+"${envs[@]}"} \
-          "$API_SELF" api job run "$id" &>/dev/null; then
-    :
-  else
-    # Без systemd (контейнер) — отдельной сессией, чтобы пережить вызвавшего
-    setsid "$API_SELF" api job run "$id" </dev/null &>/dev/null 8>&- &
-    echo "$!" > "$dir/pid"
-  fi
-  { _kv id "$id"; _kv unit "$unit"; } | api_obj
-  ok "Задача $id: $*"
-}
-
-_api_job_active() {  # id → 0, если задача ещё выполняется
-  local pid
-  if [[ -f "$API_JOBS/$1/pid" ]]; then
-    # Не просто kill -0: после перезагрузки PID может достаться чужому процессу,
-    # и задача числилась бы «идёт» вечно.
-    pid=$(cat "$API_JOBS/$1/pid")
-    [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "api job run $1"
-  else
-    unit_active "$(_api_job_unit "$1")"
-  fi
-}
-
-_api_job() {
-  local a="${1:-}" id="${2:-}" active=() d
-  case "$a" in
-    start) shift; _api_job_start "$@" ;;
-    status)
-      [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$API_JOBS/$id" ]] || { err "Задачи ${id:-?} нет"; return 1; }
-      py api-job-status "$API_JOBS/$id" "${3:-0}" "$(_b _api_job_active "$id")" > "$API_DATA" ;;
-    list)
-      for d in "$API_JOBS"/*/; do
-        d="${d%/}"; d="${d##*/}"
-        [[ -d "$API_JOBS/$d" ]] || continue
-        [[ -f "$API_JOBS/$d/result.json" ]] || ! _api_job_active "$d" || active+=("$d")
-      done
-      py api-jobs "$API_JOBS" ${active[@]+"${active[@]}"} > "$API_DATA" ;;
-    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list" ;;
-  esac
-}
-
-# ── Диспетчер ─────────────────────────────────────────────
-# Команды только для чтения идут мимо очереди: сводка не должна ждать,
-# пока задача собирает модуль.
-_api_readonly() {
-  local a="${1:-}" b="${2:-}" c="${3:-}"
-  # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
-  case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
-  # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
-  # конце или слово с пробелом внутри («allow add X info») чтением не станут.
-  # Пишущие подкоманды «читающих» разделов (bot proxy set, bot webapp port,
-  # server params set — правят общие файлы) сюда не попадают — в очередь.
-  [[ "$a $b" != *[[:space:]]*[[:space:]]* ]] || return 1
-  case "$a $b $c" in
-    "server params "|"server params check"|"bot proxy get"|"bot proxy check"|"bot proxy candidates"|"bot webapp get"|\
-    "tunnels fail "|"tunnels fail list"|"backup key "|"backup key status"|"xray sub "|"xray sub status"|\
-    "xray observatory "|"xray observatory get") return 0 ;;
-  esac
-  case "$a $b" in
-    "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
-    "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
-    "tunnels clients"|"warp status"|"warp probe"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
-    "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
-    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
-    "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
-  esac
-  return 1
-}
-
-# Блокировку не взять (нет каталога, файла или ждали дольше wait) — отказ:
-# без неё две меняющие команды пошли бы одновременно
-_api_lock() {
-  local wait="${API_LOCK_WAIT:-20}" holder
-  mkdir -p "$STATE_DIR" || { err "Не удалось создать каталог блокировки API"; return 73; }
-  exec 8>>"$API_LOCK" || { err "Не удалось открыть файл блокировки API"; return 73; }
-  if ! flock -w "$wait" 8; then
-    exec 8>&-
-    holder=$(cat "$API_LOCK.info" 2>/dev/null)
-    err "Идёт другая операция${holder:+ ($holder)} — повтори, когда она закончится"
-    return 75
-  fi
-  printf '%s\n' "$*" > "$API_LOCK.info" 2>/dev/null || true
-}
-
-api_dispatch() {
-  local cmd="${1:-help}"
-  shift || true
-  case "$cmd" in
-    version) { _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"; _kv channel "$UPDATE_CHANNEL"
-               _kv update "$(update_available || true)"; } | api_obj ;;
-    status) _api_status ;;
-    server) _api_server "$@" ;;
-    module) _api_module "$@" ;;
-    clients) _api_clients "$@" ;;
-    client) _api_client "$@" ;;
-    mimicry) _api_mimicry ;;
-    traffic) _api_traffic "$@" ;;
-    diag) _api_diag "$@" ;;
-    backup) _api_backup "$@" ;;
-    tunnels) _api_tunnels "$@" ;;
-    warp) _api_warp "$@" ;;
-    xray) _api_xray "$@" ;;
-    t2s) _api_t2s "$@" ;;
-    exits) _api_exits "$@" ;;
-    cascade) _api_cascade "$@" ;;
-    entry) _api_entry "$@" ;;
-    rudirect) _api_rudirect "$@" ;;
-    dns) _api_dns "$@" ;;
-    wgobf) _api_wgobf "$@" ;;
-    update) _api_update "$@" ;;
-    bot) _api_bot "$@" ;;
-    cert) _api_cert "$@" ;;
-    web) _api_web "$@" ;;
-    antiscan) _api_antiscan "$@" ;;
-    vkblock) _api_vkblock "$@" ;;
-    rublock) _api_rublock "$@" ;;
-    smtpblock) _api_smtpblock "$@" ;;
-    amnezia) _api_amnezia "$@" ;;
-    country) _api_country "$@" ;;
-    uninstall) _api_uninstall "$@" ;;
-    log) _api_log "$@" ;;
-    job) _api_job "$@" ;;
-    help)
-      echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
-      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
-      echo "Подсказка по разделу: awg2 api РАЗДЕЛ" ;;
-    *) err "Неизвестная команда: $cmd — awg2 api help"; return 2 ;;
-  esac
-}
-
-# Подготовка задачи: команда, stdin и журнал — из её каталога.
-_api_job_prepare() {
-  local dir="$API_JOBS/${1:-}"
-  [[ "${1:-}" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -f "$dir/cmd" ]] || return 1
-  mapfile -d '' -t API_ARGS < "$dir/cmd"
-  # stdin задачи (там бывает пароль бэкапа) — один раз: прочитан и удалён
-  [[ -f "$dir/stdin" ]] && cp "$dir/stdin" "$API_IN" && rm -f "$dir/stdin"
-  API_STDIN_READ=1
-  API_LOG="$dir/log"
-  API_RESULT="$dir/result.json"
-  API_LOCK_WAIT=3600
-}
-
-api_main() {
-  local rc=0 envelope
-  AUTO=1 API_MODE=1
-  API_SELF=$(readlink -f "$0")
-  API_JOBS="$STATE_DIR/jobs" API_LOCK="$STATE_DIR/api.lock"
-  if ! command -v python3 &>/dev/null; then
-    echo '{"ok": false, "rc": 1, "data": null, "log": "", "error": "нет python3"}'
-    return 1
-  fi
-  mktmp API_DATA && mktmp API_IN || { echo '{"ok": false, "rc": 1, "data": null, "log": "", "error": "mktemp"}'; return 1; }
-  if [[ "${1:-}" == job && "${2:-}" == run ]]; then
-    _api_job_prepare "${3:-}" || { echo '{"ok": false, "rc": 2, "data": null, "log": "", "error": "нет такой задачи"}'; return 2; }
-  else
-    mktmp API_LOG || return 1
-    API_ARGS=("$@")
-  fi
-
-  # 3 — настоящий stdout для ответа, 4 — настоящий stdin для _api_stdin
-  exec 3>&1 4<&0 >>"$API_LOG" 2>&1 </dev/null
-  update_channel_init
-  if ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
-    err "Не удалось поставить базовые пакеты (curl, iptables, iproute2)"; rc=1
-  else
-    helpers_refresh || true
-    expire_watchdog || true
-    antiscan_watchdog || true
-    vkblock_watchdog || true
-    rublock_watchdog || true
-    smtpblock_watchdog || true
-    kfix_watchdog || true
-    xray_sub_watchdog || true
-    rudirect_watchdog || true
-    tunfail_watchdog || true
-    if _api_readonly "${API_ARGS[@]}"; then
-      api_dispatch "${API_ARGS[@]}" || rc=$?
-    else
-      _api_lock "${API_ARGS[*]}" || rc=$?
-      (( rc )) || { api_dispatch "${API_ARGS[@]}" || rc=$?; }
-      log_info "api: ${API_ARGS[*]} → $rc"
-    fi
-  fi
-  exec 1>&3 3>&- 4<&-
-
-  envelope=$(py api-envelope "$rc" "$API_DATA" "$API_LOG")
-  if [[ -n "$API_RESULT" ]]; then
-    printf '%s\n' "$envelope" | write_file "$API_RESULT" 600
-  else
-    printf '%s\n' "$envelope"
-  fi
-  return "$rc"
-}
-
-# ═════ cli ═════
-# Точка входа: аргументы командной строки (их вызывают бот и таймеры) и меню.
-
-usage() {
-  cat <<EOF
-awg2 $VERSION — AmneziaWG 2.0 / 3.1 для Ubuntu 24.04+ и Debian 12+
-
-  awg2                          меню
-  awg2 --auto                   установка сервера без вопросов (AWG_PROFILE, AWG_PROTO, AWG_PORT)
-  awg2 --add-client ИМЯ         добавить клиента
-  awg2 --tunnel Т up|down|restart
-                                Т: warp | xray | tun2socks | exits | dns
-  awg2 --xray-balancer С        С: random | roundRobin | leastPing | leastLoad | off
-  awg2 --xray-observatory …     url URL | interval 10s|15s|30s|1m|2m | concurrency on|off
-  awg2 --xray-ru-update         обновить РФ-базы Xray
-  awg2 --wgobf add ИМЯ [ПРОФИЛЬ] | del|bundle ИМЯ | rotate-key [ПРОФИЛЬ] | restart
-  awg2 --wgobf preset add|set ИМЯ [masking=] [obfb=] [dummy=] [idle=] | preset del|default ИМЯ
-  awg2 --wgobf assign КЛИЕНТ ПРОФИЛЬ | ipv6 on|off
-  awg2 --status                 сводка состояния
-  awg2 api КОМАНДА              JSON-интерфейс для Telegram-бота (awg2 api help)
-  awg2 --version
-
-Переменные: AUTOINSTALL=1 — то же, что --auto; AWG2_UPDATE_CHANNEL=beta — разовый запуск на бета-канале.
-EOF
-}
-
-# Команды, без которых не работает ни один раздел.
-base_deps() {
-  need_cmds python3:python3 curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null \
-    || { err "Не удалось поставить базовые пакеты (python3, curl, iptables, iproute2)"; exit 1; }
-}
-
-tunnel_cli() {  # туннель действие
-  local t="$1" a="$2" up down
-  [[ "$a" =~ ^(up|down|restart)$ ]] || { err "Действие: up | down | restart"; return 1; }
-  case "$t" in
-    warp) up=warp_up; down=warp_down ;;
-    xray) up=xray_up; down=xray_down ;;
-    tun2socks) up=t2s_up; down=t2s_down ;;
-    exits) up=exits_up; down=exits_down ;;
-    dns) [[ "$a" == down ]] && { err "DNS: только up | restart"; return 1; }
-         dns_restart; return ;;
-    *) err "Туннель: warp | xray | tun2socks | exits | dns"; return 1 ;;
-  esac
-  case "$a" in
-    up) "$up" ;;
-    down) "$down" ;;
-    restart) "$down" quiet; "$up" ;;
-  esac
-}
-
-_on_interrupt() {  # INT|TERM
-  _cleanup_tmp
-  echo ""
-  warn "Прервано"
-  _die_by_signal "$1"
-}
-
-main() {
-  local post=""
-  case "${1:-}" in
-    -h|--help) usage; exit 0 ;;
-    -v|--version) echo "awg2 $VERSION_SHOW"; exit 0 ;;
-  esac
-  (( EUID == 0 )) || { echo "awg2: нужен root — sudo awg2" >&2; exit 1; }
-  log_init
-  trap _cleanup_tmp EXIT
-  trap '_on_interrupt INT' INT
-  trap '_on_interrupt TERM' TERM
-  # Машинный интерфейс бота: весь вывод — внутри одного JSON-ответа
-  [[ "${1:-}" == api ]] && { shift; api_main "$@"; exit; }
-  update_channel_init
-  base_deps
-  helpers_refresh || true
-  expire_watchdog || true
-
-  case "${1:-}" in
-    --status) do_status; exit 0 ;;
-    --post-update) post="${2:-?}" ;;
-    --interactive) ;;
-    --auto|-auto) AUTO=1; do_autoinstall; exit ;;
-    --add-client)
-      [[ -n "${2:-}" ]] || { err "Использование: awg2 --add-client ИМЯ"; exit 1; }
-      AUTO=1
-      client_create "$2" && exit 0 || exit 1 ;;
-    --tunnel) AUTO=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
-    --xray-balancer)
-      [[ -n "${2:-}" ]] || { err "Использование: awg2 --xray-balancer random|roundRobin|leastPing|leastLoad|off"; exit 1; }
-      AUTO=1
-      xray_installed || { err "Xray не установлен"; exit 1; }
-      xray_balancer "$2" && exit 0 || exit 1 ;;
-    --xray-observatory)
-      [[ -n "${2:-}" && -n "${3:-}" ]] \
-        || { err "Использование: awg2 --xray-observatory url|interval|concurrency ЗНАЧЕНИЕ"; exit 1; }
-      AUTO=1
-      xray_observatory "$2" "$3" && exit 0 || exit 1 ;;
-    --xray-ru-update)
-      xray_ru_on || { info "РФ-правила Xray выключены — обновлять нечего"; exit 0; }
-      xray_ru_update || exit 1
-      info "Новые базы подхватятся при перезапуске туннеля Xray"
-      exit 0 ;;
-    --wgobf) AUTO=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
-    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO=1; do_autoinstall; exit; } ;;
-    *) err "Неизвестный аргумент: $1"; info "awg2 --help — список аргументов"; exit 1 ;;
-  esac
-
-  log_info "=== AWG Toolza $VERSION_SHOW ==="
-  [[ -z "$post" ]] && { self_install_offer || true; }
-  update_check_async || true
-  upstream_refresh_async || true
-  client_files_sync_suffix || true
-  main_menu "$post"
-}
-
 # ═════ antiscan ═════
 # Антисканер: новые входящие подключения из сетей сканеров (РКН, СКИПА) и
 # госорганов отбрасываются до служб сервера — SSH, Xray, панелей, Mini App.
@@ -18234,6 +15764,359 @@ vkblock_remove() {
   remove_unit "$VKBLOCK_TIMER" "${VKBLOCK_TIMER%.timer}.service" "$VKBLOCK_UNIT"
   vkblock_down
   rm -rf "$VKBLOCK_DIR" "$VKBLOCK_SCRIPT" "$VKBLOCK_LOG"
+}
+
+# ═════ rublock ═════
+# РФ мимо VPN: клиенты VPN (awg0 и WG + обфускатор) не ходят через сервер в
+# сети России. Российские сайты и приложения на телефоне с VPN не видят адрес
+# сервера и не могут сдать его как VPN — нужно зарубежному серверу. Российские
+# сервисы у клиентов через VPN не откроются — их пускают мимо туннеля
+# (раздельное туннелирование в приложении VPN). Противоположно «РФ напрямую»:
+# включено может быть что-то одно.
+#
+# Как устроено: набор ipset сетей России (список и проверка — те же, что у «РФ
+# напрямую»), пакеты клиентов к ним помечаются в mangle PREROUTING, а правило
+# ip rule «prohibit» с приоритетом 85 — раньше «РФ напрямую» (90) и туннелей
+# (100-249) — отвечает отказом (ICMP «запрещено»): соединение у клиента сразу
+# обрывается, а не висит до таймаута, как при DROP. Частоту ICMP ядро
+# ограничивает (на клиента ~1 в секунду после запаса) — при шквале соединений
+# часть получит отказ через 1-3 с повторов; системный лимит не трогаем.
+# Правила маршрутизации от порядка в FORWARD не зависят. Свой трафик сервера и
+# пакеты к его адресам не трогаются.
+#
+# Служба ставит набор и правила при загрузке, таймер раз в час лечит их, раз в
+# сутки обновляет список. Без сети — на сохранённом.
+
+_rublock_get() { sed -n "s/^$1=//p" "$RUBLOCK_CONF" 2>/dev/null | tail -1; }
+
+_rublock_set() {  # КЛЮЧ ЗНАЧЕНИЕ
+  local v="${2//[$'\n\r']/ }"
+  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
+  { grep -v "^$1=" "$RUBLOCK_CONF" 2>/dev/null; printf '%s=%s\n' "$1" "$v"; } | write_file "$RUBLOCK_CONF" 600
+}
+
+_rublock_log() { mkdir -p "$(dirname "$RUBLOCK_LOG")"; echo "[$(date '+%F %T')] $*" >> "$RUBLOCK_LOG"; }
+
+_rublock_fail() { _rublock_set ERROR "$1"; _rublock_log "$1"; return 1; }
+
+rublock_on() { [[ "$(_rublock_get ON)" == 1 ]]; }
+
+# Скачать список РФ: по очереди из источников «РФ напрямую», первый прошедший
+# ту же проверку. Не прошёл — остаётся прежний.
+_rublock_fetch() {
+  local tmp src lbl n s4 why="" keep="оставлен прежний список"
+  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
+  [[ -s "$RUBLOCK_DIR/ru.list" ]] || keep="список не принят"
+  tmp=$(mktemp "$RUBLOCK_DIR/.dl.XXXXXX") || return 1
+  for src in $RUDIRECT_SRCS; do
+    lbl="${src#https://}"
+    if [[ "$lbl" == raw.githubusercontent.com/* ]]; then lbl="${lbl#*/}"; lbl="${lbl%%/*}"
+    else lbl="${lbl%%/*}"; lbl="${lbl#www.}"; fi
+    if ! curl -fsS --proto '=https' --max-time 60 --max-filesize 5000000 -o "$tmp" "$src" 2>/dev/null; then
+      _rublock_log "${src#https://}: не скачался"; why+="${why:+; }$lbl: не скачался"; continue
+    fi
+    read -r n s4 _ < <(_antiscan_parse 4 < "$tmp" | _antiscan_span)
+    if (( n < RUDIRECT_MIN || n > 100000 || s4 < RUDIRECT_MINADDR || s4 > RUDIRECT_MAX4 )); then
+      _rublock_log "${src#https://}: $n сетей, $s4 адресов — не похоже на список РФ"
+      why+="${why:+; }$lbl: $n сетей, $s4 адресов — не похоже на список РФ"; continue
+    fi
+    chmod 600 "$tmp" && mv -f "$tmp" "$RUBLOCK_DIR/ru.list" || return 1
+    _rublock_set ERROR ""
+    _rublock_set UPDATED "$(date +%s)"
+    _rublock_set SRC "$lbl"
+    _rublock_log "список РФ: $n сетей, $s4 адресов (${src#https://})"
+    return 0
+  done
+  rm -f "$tmp"
+  _rublock_fail "список РФ не получен (${why:-нет источников}) — $keep"
+}
+
+_rublock_rule() {  # интерфейс → RUBLOCK_RULE
+  RUBLOCK_RULE=(-i "$1" -m set --match-set "$RUBLOCK_SET" dst -m addrtype ! --dst-type LOCAL
+                -m comment --comment "$RUBLOCK_TAG" -j MARK --set-xmark "$RUBLOCK_MARK")
+}
+
+# Без «ip rule show | grep -q»: при pipefail ранний выход grep — SIGPIPE у ip
+_rublock_ip_rule_on() { [[ "$(ip rule show 2>/dev/null)" == *"fwmark ${RUBLOCK_MARK} prohibit"* ]]; }
+
+_rublock_rules_up() {
+  local dev
+  for dev in "$AWG_IF" "$WGOBF_IF"; do
+    _rublock_rule "$dev"
+    iptables -t mangle -C PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null \
+      || iptables -t mangle -I PREROUTING 1 "${RUBLOCK_RULE[@]}" || return 1
+  done
+  _rublock_ip_rule_on || ip rule add fwmark "$RUBLOCK_MARK" prohibit priority "$RUBLOCK_PRIO" || return 1
+  ip route flush cache 2>/dev/null || true
+}
+
+_rublock_rules_down() {
+  local dev guard
+  for dev in "$AWG_IF" "$WGOBF_IF"; do
+    _rublock_rule "$dev"; guard=0
+    while (( guard++ < 32 )) && iptables -t mangle -D PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null; do :; done
+  done
+  guard=0
+  while (( guard++ < 32 )) && ip rule del fwmark "$RUBLOCK_MARK" prohibit priority "$RUBLOCK_PRIO" 2>/dev/null; do :; done
+  return 0
+}
+
+# Правила на месте: набор, метки для awg0 и wgobf0, правило «prohibit»
+rublock_rules_ok() {
+  local dev
+  ipset list -n "$RUBLOCK_SET" &>/dev/null || return 1
+  for dev in "$AWG_IF" "$WGOBF_IF"; do
+    _rublock_rule "$dev"
+    iptables -t mangle -C PREROUTING "${RUBLOCK_RULE[@]}" 2>/dev/null || return 1
+  done
+  _rublock_ip_rule_on
+}
+
+# Собрать набор из сохранённого списка и поставить правила.
+_rublock_apply() {
+  local d n rc=0
+  # Выключили, пока качался список, — правила обратно не ставить
+  [[ "$(_rublock_get ON)" == 1 ]] || { rublock_down; return 0; }
+  [[ -s "$RUBLOCK_DIR/ru.list" ]] || { _rublock_log "нечего применять: список РФ ещё не скачан"; return 3; }
+  d=$(mktemp -d "$RUBLOCK_DIR/.apply.XXXXXX") || return 1
+  _antiscan_parse 4 < "$RUBLOCK_DIR/ru.list" | sort -u > "$d/v4"
+  : > "$d/none"
+  if ! n=$(_antiscan_load "$RUBLOCK_SET" inet "$d/v4" "$d/none"); then
+    _rublock_log "ipset: набор не загрузился"; rc=5
+  elif ! _rublock_rules_up; then
+    _rublock_log "iptables или ip rule: правило не поставилось"; rc=5
+  else
+    _rublock_set ENTRIES "$n"
+    _rublock_log "применено: сетей РФ $n"
+  fi
+  rm -rf "$d"
+  return "$rc"
+}
+
+rublock_down() {
+  local s
+  _rublock_rules_down
+  command -v ipset &>/dev/null || return 0
+  for s in "$RUBLOCK_SET" "$RUBLOCK_SET-new"; do ipset destroy "$s" 2>/dev/null || true; done
+  ip route flush cache 2>/dev/null || true
+  return 0
+}
+
+# Точка входа службы и таймера (и awg2): apply | update | heal | off.
+rublock_run() {
+  local mode="${1:-heal}" rc=0 upd
+  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
+  exec 9>"$RUBLOCK_DIR/.lock"
+  flock -w 180 9 || { _rublock_log "$mode: занято другой операцией"; return 75; }
+  if [[ "$mode" == off || "$(_rublock_get ON)" != 1 ]]; then
+    rublock_down
+    return 0
+  fi
+  case "$mode" in
+    update) _rublock_fetch || true; _rublock_apply || rc=$? ;;
+    apply) _rublock_apply || rc=$? ;;
+    heal)
+      touch "$RUBLOCK_DIR/heal"
+      upd=$(_rublock_get UPDATED)
+      if (( $(date +%s) - ${upd:-0} > 86400 )); then
+        _rublock_fetch || true
+        _rublock_apply || rc=$?
+      elif ! rublock_rules_ok; then
+        _rublock_log "правило пропало — применяю заново"
+        _rublock_apply || rc=$?
+      fi ;;
+    *) echo "использование: ${0##*/} apply|update|heal|off" >&2; return 2 ;;
+  esac
+  return "$rc"
+}
+
+# ── Установка ─────────────────────────────────────────────
+_rublock_emit() {
+  emit_script "$RUBLOCK_SCRIPT" 'rublock_run "$@"' \
+    RUBLOCK_DIR RUBLOCK_CONF RUBLOCK_LOG RUBLOCK_SET RUBLOCK_TAG RUBLOCK_MARK RUBLOCK_PRIO \
+    RUDIRECT_SRCS RUDIRECT_MIN RUDIRECT_MINADDR RUDIRECT_MAX4 AWG_IF WGOBF_IF \
+    write_file _rublock_get _rublock_set _rublock_log _rublock_fail _antiscan_parse _antiscan_span _antiscan_load \
+    _rublock_fetch _rublock_rule _rublock_ip_rule_on _rublock_rules_up _rublock_rules_down rublock_rules_ok \
+    _rublock_apply rublock_down rublock_run || return 1
+  write_unit "$RUBLOCK_UNIT" <<EOF
+[Unit]
+Description=AWG Toolza — РФ мимо VPN: клиенты не ходят через сервер в сети России
+DefaultDependencies=no
+Wants=network-pre.target local-fs.target
+After=local-fs.target systemd-modules-load.service
+Before=network-pre.target ufw.service netfilter-persistent.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$RUBLOCK_SCRIPT apply
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  write_unit "${RUBLOCK_TIMER%.timer}.service" <<EOF
+[Unit]
+Description=AWG Toolza — РФ мимо VPN: правила на месте, список раз в сутки
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$RUBLOCK_SCRIPT heal
+EOF
+  write_unit "$RUBLOCK_TIMER" <<'EOF'
+[Unit]
+Description=AWG Toolza — РФ мимо VPN: проверка раз в час
+
+[Timer]
+OnBootSec=120
+OnUnitActiveSec=3600
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Сервер в России: российские сайты и так видят российский адрес — режим не нужен
+_rublock_home_text() {
+  echo "Сервер в России: российские сайты и так видят российский адрес. «РФ мимо VPN» нужен зарубежному серверу; серверу в России — «РФ напрямую»"
+}
+
+rublock_enable() {
+  local rc=0
+  server_exists || { err "Сервер не создан"; return 1; }
+  if rudirect_on; then
+    err "Включено «РФ напрямую» — это противоположный режим: там сети России идут мимо туннеля прямо с сервера. Сначала выключи его"
+    return 1
+  fi
+  # Список сетей России — только IPv4: с IPv6 в туннеле клиенты ходили бы туда через сервер
+  if wgobf_installed && [[ "$(wgobf_get IPV6)" == 1 ]]; then
+    err "У WG + обфускатора включён IPv6 в туннеле, а «РФ мимо VPN» работает только для IPv4. Сначала выключи IPv6 (Обфускатор → Настройки)"
+    return 1
+  fi
+  need_cmds ipset:ipset flock:util-linux || return 1
+  _rublock_set ON 1
+  _rublock_emit || { _rublock_set ON 0; err "Не удалось записать службу"; return 1; }
+  info "Скачиваю и проверяю список сетей России..."
+  "$RUBLOCK_SCRIPT" update || rc=$?
+  if (( rc )); then
+    _rublock_set ON 0
+    "$RUBLOCK_SCRIPT" off &>/dev/null || true
+    case $rc in
+      3) err "Список сетей России не получен: $(_rublock_get ERROR)" ;;
+      75) err "Занято другой операцией — повтори через минуту" ;;
+      *) err "Не удалось поставить правила (код $rc) — журнал: $RUBLOCK_LOG" ;;
+    esac
+    return 1
+  fi
+  systemctl enable "$RUBLOCK_UNIT" &>/dev/null || true
+  systemctl enable --now "$RUBLOCK_TIMER" &>/dev/null || true
+  log_info "РФ мимо VPN: включено"
+  ok "РФ мимо VPN включено: $(rublock_summary)"
+  [[ "$(server_country)" == RU ]] && warn "$(_rublock_home_text)"
+  [[ -n "$(_rublock_get ERROR)" ]] && warn "$(_rublock_get ERROR)"
+  return 0
+}
+
+rublock_disable() {
+  local held=0
+  _rublock_set ON 0
+  remove_unit "$RUBLOCK_TIMER" "${RUBLOCK_TIMER%.timer}.service" "$RUBLOCK_UNIT"
+  # Замок прохода таймера: проход, уже увидевший ON=1, иначе поставил бы правила
+  # обратно после нас. Не дольше 20 с — качающий проход сам увидит ON=0
+  mkdir -p "$RUBLOCK_DIR" && chmod 700 "$RUBLOCK_DIR"
+  exec 9>"$RUBLOCK_DIR/.lock"
+  flock -w 20 9 && held=1
+  rublock_down
+  (( held )) || _rublock_log "выключение: замок занят дольше 20 с — снято без него"
+  exec 9>&-
+  log_info "РФ мимо VPN: выключено"
+  ok "Сети России снова доступны клиентам через VPN — правила и набор сняты"
+}
+
+rublock_update() {
+  rublock_on || { err "РФ мимо VPN — выключено"; return 1; }
+  _rublock_emit || return 1
+  "$RUBLOCK_SCRIPT" update || { err "Не удалось применить список — журнал: $RUBLOCK_LOG"; return 1; }
+  if [[ -n "$(_rublock_get ERROR)" ]]; then warn "$(_rublock_get ERROR)"; fi
+  ok "Список обновлён: $(rublock_summary)"
+}
+
+# Отказано пакетам в сети России с установки правил (перезагрузка сбрасывает)
+rublock_blocked() {
+  iptables-save -c -t mangle 2>/dev/null \
+    | awk -v tag="$RUBLOCK_TAG" 'index($0, "--comment " tag) && /^\[/ {
+        split(substr($1, 2), c, ":"); n += c[1] } END { printf "%.0f\n", n }'
+}
+
+rublock_summary() { echo "сетей России $(_rublock_get ENTRIES || true)"; }
+
+# ── Меню ──────────────────────────────────────────────────
+_rublock_show() {
+  local upd err
+  hdr "РФ мимо VPN"
+  echo -e "  ${D}Клиенты VPN не ходят через сервер в сети России. Российские сайты и приложения"
+  echo -e "  не видят адрес сервера и не могут сдать его как VPN — для зарубежного сервера."
+  echo -e "  Российские сервисы у клиентов через VPN сразу получат отказ — в приложении VPN"
+  echo -e "  их пускают мимо туннеля.${N}"
+  echo ""
+  if rublock_on; then
+    if rublock_rules_ok; then echo -e "  Состояние : ${G}● включено${N} — $(rublock_summary)"
+    else echo -e "  Состояние : ${Y}▲ включено, правило не на месте${N} — вернёт таймер или «Обновить список»"; fi
+    echo -e "  Отказано  : ${W}$(rublock_blocked)${N} ${D}пакетов в сети России (сбрасывается при перезагрузке)${N}"
+    [[ "$(server_country)" == RU ]] && echo -e "  ${Y}▲ $(_rublock_home_text)${N}"
+  else
+    echo -e "  Состояние : ${D}○ выключено${N}"
+    rudirect_on && echo -e "  ${D}Сейчас включено «РФ напрямую» — противоположный режим${N}"
+  fi
+  upd=$(_rublock_get UPDATED)
+  [[ -n "$upd" ]] && echo -e "  Список    : обновлён $(date -d "@$upd" '+%d.%m.%Y %H:%M' 2>/dev/null)"
+  err=$(_rublock_get ERROR)
+  [[ -n "$err" ]] && echo -e "  ${Y}▲ $err${N}"
+  return 0
+}
+
+do_rublock_menu() {
+  local c
+  while true; do
+    echo ""
+    _rublock_show
+    echo ""
+    if rublock_on; then echo -e "  ${C}1)${N} Выключить"; else echo -e "  ${C}1)${N} Включить"; fi
+    echo -e "  ${C}2)${N} Обновить список сейчас"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
+    case "$c" in
+      1) if rublock_on; then rublock_disable
+         else
+           echo -e "  ${Y}Российские сайты и приложения у клиентов через VPN перестанут открываться —"
+           echo -e "  в приложении VPN их надо пустить мимо туннеля.${N}"
+           ask_yes "  Включить? [y/N]: " n && { rublock_enable || true; }
+         fi ;;
+      2) rublock_update || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# Таймер молчит дольше трёх часов (сброшен, заглох) — перезапустить
+rublock_watchdog() {
+  local age
+  rublock_on || return 0
+  [[ -f "$RUBLOCK_DIR/heal" ]] || return 0
+  age=$(( $(date +%s) - $(stat -c %Y "$RUBLOCK_DIR/heal" 2>/dev/null || echo 0) ))
+  (( age < 10800 )) && return 0
+  touch "$RUBLOCK_DIR/heal"
+  timer_heal "$RUBLOCK_TIMER"
+  systemctl start --no-block "${RUBLOCK_TIMER%.timer}.service" &>/dev/null || true
+}
+
+rublock_remove() {
+  remove_unit "$RUBLOCK_TIMER" "${RUBLOCK_TIMER%.timer}.service" "$RUBLOCK_UNIT"
+  rublock_down
+  rm -rf "$RUBLOCK_DIR" "$RUBLOCK_SCRIPT" "$RUBLOCK_LOG"
 }
 
 # ═════ smtpblock ═════
@@ -19220,9 +17103,2492 @@ do_tunfail_menu() {
   done
 }
 
+# ═════ uninstall ═════
+# Очистка клиентов и полное удаление.
+
+do_clean_clients() {
+  local n
+  server_exists || { err "Сервер не создан"; return 1; }
+  n=$(grep -c '^\[Peer\]' "$SERVER_CONF" || true)
+  (( n )) || { info "Клиентов нет"; return 0; }
+  warn "Будут удалены все клиенты ($n) и их конфиги в $CLIENT_DIR"
+  read_confirm "${R}  Подтверди (введи yes): ${N}" || return 0
+  clients_clean
+}
+
+clients_clean() {
+  local n
+  server_exists || { err "Сервер не создан"; return 1; }
+  n=$(grep -c '^\[Peer\]' "$SERVER_CONF" || true)
+  auto_backup clean || warn "Авто-бэкап не удался"
+  py peers-clear "$SERVER_CONF" || { err "Конфиг не изменён"; return 1; }
+  rm -f "$CLIENT_DIR"/*_awg[23].conf
+  : > "$WARP_PEERS" 2>/dev/null || true
+  [[ -f "$XRAY_PEERS" ]] && : > "$XRAY_PEERS"
+  [[ -f "$EXITS_PEERS" ]] && : > "$EXITS_PEERS"
+  server_apply
+  ok "Клиенты удалены: $n"
+  log_info "удалены все клиенты ($n)"
+}
+
+# Все туннели: службы, правила и настройки. Бэкап делается до вызова.
+tunnels_remove_all() {
+  local n
+  # «Блокировать» — раньше сброса: туннелей не будет, держать клиентов незачем.
+  # «РФ напрямую» без туннелей ничего не делает — уходит вместе с ними
+  tunfail_remove
+  tunnels_panic_reset quiet
+  rudirect_remove
+  for n in $(exits_nodes); do systemctl disable --now "awg-quick@awg-exit-$n" &>/dev/null || true; done
+  remove_unit awg-warp.service awg-usque.service awg-warp-healthcheck.timer awg-warp-healthcheck.service \
+    "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$XRAY_UNIT" awg-xray-rugeo.timer awg-xray-rugeo.service \
+    "$T2S_UNIT" "$EXITS_UNIT" "$EXITS_HEALTH_TIMER" "$EXITS_HEALTH_UNIT" awg-dns-persist.service awg-dns-healthcheck.timer awg-dns-healthcheck.service
+  cascade_uninstall quiet
+  if [[ -f "$DNS_PROXY_STATE" ]]; then
+    dns_rules_down
+    ufw_delete_matching "$DNS_TAG"
+    systemctl disable --now dnscrypt-proxy.service dnscrypt-proxy.socket &>/dev/null || true
+    [[ -f "$DNS_PROXY_BACKUP_CONF" ]] && cp -a "$DNS_PROXY_BACKUP_CONF" "$DNS_PROXY_CONF"
+    sysctl -qw net.ipv4.conf.all.route_localnet=0 2>/dev/null || true
+  fi
+  rm -rf "$WARP_DIR" "$WARP_CONF" /usr/local/bin/wgcf "$WARP_BACKEND_FILE" "$WARP_HEALTH_SCRIPT" \
+    "$USQUE_DIR" "$USQUE_BIN" "$USQUE_SYSCTL" "$WARPSCOUT_DIR" "$WARPSCOUT_BIN" \
+    "$XRAY_DIR" "$XRAY_BIN" "$XRAY_ROUTING_SCRIPT" "$XRAY_ASSET_DIR"/geo{ip,site}.dat "$XRAY_ASSET_DIR"/geo{ip,site}_RU.dat \
+    "$T2S_DIR" "$T2S_BIN" "$T2S_ROUTING_SCRIPT" "$EXITS_SCRIPT" \
+    "$DNS_PROXY_STATE" "$DNS_PERSIST_SCRIPT" "$DNS_HEALTH_SCRIPT" "$DNS_SYSCTL" "$RUDIRECT_USER"
+}
+
+# Файлы, которые кладёт «make install» amneziawg-tools.
+_tools_files() {
+  local d
+  for d in /usr/bin /usr/local/bin; do echo "$d/awg" "$d/awg-quick"; done
+  echo /usr/share/man/man8/awg.8 /usr/share/man/man8/awg-quick.8 \
+       /usr/share/bash-completion/completions/awg /usr/share/bash-completion/completions/awg-quick \
+       /lib/systemd/system/awg-quick@.service /lib/systemd/system/awg-quick.target \
+       /usr/lib/systemd/system/awg-quick@.service /usr/lib/systemd/system/awg-quick.target
+}
+
+# Распакованные архивы Тулзы (с awg2.sh и awg_bot): из них «Установить бота»
+# берёт локальный код, поэтому после полного удаления о них спрашиваем.
+# Только свои (root_only_path) и без перевода строки в имени: список
+# читается построчно, и «awg-toolza-x\nroot» дал бы rm -rf root —
+# относительный путь от текущего каталога.
+toolza_unpacked() {
+  local d
+  for d in /root/awg-toolza-*/ /home/*/awg-toolza-*/; do
+    d="${d%/}"
+    [[ "$d" != *$'\n'* && -d "$d" && -f "$d/awg2.sh" && -d "$d/awg_bot" ]] || continue
+    root_only_path "$d" && echo "$d"
+  done
+  return 0
+}
+
+do_uninstall() {
+  local del_bot=n del_wgobf=n del_web=n del_self=n del_src=n opts src=() d
+  hdr "Удаление AWG Toolza"
+  warn "Будет удалено:"
+  echo -e "  ${R}—${N} сервер awg0, его клиенты и автозапуск"
+  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
+  echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
+  echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"
+  bot_installed && echo -e "  ${R}—${N} Telegram-бот ${D}(спрошу отдельно)${N}"
+  wgobf_installed && echo -e "  ${R}—${N} WG + обфускатор ${D}(спрошу отдельно)${N}"
+  web_installed && echo -e "  ${R}—${N} веб-панель ${D}(спрошу отдельно)${N}"
+  echo -e "  ${R}—${N} сам скрипт $SCRIPT_PATH ${D}(спрошу отдельно)${N}"
+  echo -e "  ${D}Перед удалением делается полный бэкап в $BACKUP_DIR — он остаётся.${N}"
+  read_confirm "${R}  Подтверди удаление (введи yes): ${N}" || return 0
+  bot_installed && read_yesno del_bot "  Удалить и Telegram-бота? [Y/n]: " y
+  wgobf_installed && read_yesno del_wgobf "  Удалить и WG + обфускатор? [Y/n]: " y
+  web_installed && read_yesno del_web "  Удалить и веб-панель? [Y/n]: " y
+  read_yesno del_self "  Удалить сам скрипт awg2? [Y/n]: " y
+  mapfile -t src < <(toolza_unpacked)
+  if (( ${#src[@]} )); then
+    echo -e "  ${D}Распакованные архивы Тулзы — из них ставится бот «из локального кода»:${N}"
+    for d in "${src[@]}"; do printf "  ${D}  %s${N}\n" "$(shown "$d")"; done
+    read_yesno del_src "  Удалить и их? [y/N]: " n
+  fi
+  opts=()
+  [[ "$del_bot" == y ]] && opts+=(bot)
+  [[ "$del_wgobf" == y ]] && opts+=(wgobf)
+  [[ "$del_web" == y ]] && opts+=(web)
+  [[ "$del_self" == y ]] && opts+=(self)
+  uninstall_all "${opts[@]}"
+  if [[ "$del_src" == y ]]; then
+    for d in "${src[@]}"; do [[ "$d" == /* ]] && rm -rf -- "$d"; done
+    ok "Распакованные архивы удалены: ${#src[@]}"
+  fi
+  (( UNINSTALLED_SELF )) && exit 0
+  return 0
+}
+
+# uninstall_all [bot] [wgobf] [self] — без вопросов; полный бэкап делается всегда.
+UNINSTALLED_SELF=0
+uninstall_all() {
+  local v o del_bot=n del_wgobf=n del_web=n del_self=n
+  for o in "$@"; do
+    case "$o" in bot) del_bot=y ;; wgobf) del_wgobf=y ;; web) del_web=y ;; self) del_self=y ;; esac
+  done
+  # Веб-панель работает через awg2: без него она осталась бы открытым входом,
+  # который ничего не может, и убрать её было бы уже нечем
+  if [[ "$del_self" == y && "$del_web" != y ]] && web_installed; then
+    del_web=y
+    info "Без awg2 веб-панель не работает — удаляю и её"
+  fi
+
+  server_exists && do_backup
+  awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
+  expire_remove
+  systemctl disable awg-quick@${AWG_IF} &>/dev/null || true
+  rm -rf "$AUTOSTART_DROPIN"
+  # NAT-персистентность очень старых версий
+  remove_unit awg-nat.service
+  rm -f /usr/local/bin/awg-nat-apply.sh /etc/network/if-pre-up.d/iptables-nat
+  info "Туннели..."
+  tunnels_remove_all
+  info "Модуль ядра и утилиты..."
+  kfix_remove
+  if command -v dkms &>/dev/null; then
+    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
+      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
+    done
+  fi
+  rmmod "$MOD_NAME" &>/dev/null || true
+  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
+  depmod -a &>/dev/null || true
+  # shellcheck disable=SC2046  # список путей — словами
+  rm -f $(_tools_files)
+  apt-get remove -y -q amneziawg amneziawg-tools &>/dev/null || true
+  systemctl daemon-reload
+  rm -rf "$AWG_DIR"
+  rm -f "$CLIENT_DIR"/*_awg[23].conf "$MOD_TAG_FILE" "$TOOLS_TAG_FILE" "$UPSTREAM_CACHE" "$MOD_LOG"
+  ufw_delete_matching AmneziaWG
+  # Панель — раньше обфускатора: удаление VPN поправило бы её доступ зря
+  if [[ "$del_web" == y ]] && web_installed; then web_remove quiet; fi
+  if [[ "$del_wgobf" == y ]]; then wgobf_remove quiet
+  elif wgobf_installed; then info "WG + обфускатор оставлен и продолжит работать сам"; fi
+  if web_installed; then info "Веб-панель оставлена — сервера AWG в ней больше нет"; web_vpn_changed; fi
+  # Антисканер и «VK и Max мимо VPN» работают через свои скрипты и без awg2,
+  # но управлять ими без awg2 нечем — уходят вместе со скриптом, иначе остаются
+  if [[ "$del_self" == y ]]; then antiscan_remove; vkblock_remove; rublock_remove; smtpblock_remove
+  else
+    if antiscan_on; then info "Антисканер оставлен и продолжит работать"; fi
+    if vkblock_on; then info "VK и Max мимо VPN оставлено и продолжит работать"; fi
+    if rublock_on; then info "РФ мимо VPN оставлено и продолжит работать"; fi
+    if smtpblock_on; then info "Порт 25 для клиентов остаётся закрытым"; fi
+  fi
+  if [[ "$del_bot" == y ]]; then
+    bot_uninstall quiet
+    # Сертификат — для Mini App бота и веб-панели
+    if ! web_installed; then
+      [[ -f "$CERT_STATE" || -d "$CERT_DIR" ]] && cert_remove &>/dev/null
+      rm -rf "$ACME_DIR" "$ACME_HOME"
+    fi
+  fi
+  log_info "полное удаление"
+  if [[ "$del_self" != y ]]; then
+    ok "Удалено. Скрипт остался: $SCRIPT_PATH"
+    return 0
+  fi
+  rm -rf "$STATE_DIR" "$LOG_FILE" "$INSTALL_LOG" /root/awg-toolza-*.run /opt/awg-toolza-*
+  ok "Удалено всё, включая $SCRIPT_PATH. Бэкапы: $BACKUP_DIR"
+  # bash дочитывает скрипт с диска по ходу — удаляем его из отдельного процесса
+  ( sleep 1; rm -f "$SCRIPT_PATH" ) &>/dev/null &
+  UNINSTALLED_SELF=1
+}
+
+do_danger_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "Удаление"
+    echo -e "  ${Y}1)${N} Удалить всех клиентов ${D}(сервер остаётся)${N}"
+    echo -e "  ${R}2)${N} Удалить всё"
+    echo -e "  ${D}Сброс сервера с пересозданием — Сервер → Сбросить сервер${N}"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
+    case "$c" in
+      1) do_clean_clients || true ;;
+      2) do_uninstall || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# ═════ diag ═════
+# Диагностика: доступность доменов мимикрии, захват пакетов мимикрии с
+# сервера, подсказка для проверки DPI со стороны клиента, сводка состояния.
+
+do_check_domains() {
+  local c
+  echo -e "  ${C}1)${N} Мир / Европа"
+  echo -e "  ${C}2)${N} Россия"
+  read_choice c "${C}  Регион [1-2] (Enter = 1): ${N}" 1 2 1
+  if [[ "$c" == 2 ]]; then domains_check ru; else domains_check world; fi
+}
+
+domains_check() {  # world|ru
+  local ru=0 pool kind d r ok=0 total=0 dir
+  local -a pools=(
+    "tls|TLS / HTTPS"          "quic|QUIC / HTTP/3"
+    "sip|SIP / VoIP"           "stun|STUN / WebRTC"
+    "cps|Российские сервисы (CPS)"
+  )
+  [[ "${1:-world}" == ru ]] && ru=1
+  mktmp dir -d || return 1
+  info "Проверяю доступность с этого сервера..."
+  for pool in "${pools[@]}"; do
+    kind="${pool%%|*}"
+    for d in $(_diag_pool "$kind" "$ru"); do
+      probe_host "$([[ "$kind" == tls ]] && echo tls || echo ping)" "$d" > "$dir/$kind.$d" &
+    done
+  done
+  wait
+  for pool in "${pools[@]}"; do
+    kind="${pool%%|*}"
+    [[ -n "$(_diag_pool "$kind" "$ru")" ]] || continue
+    echo -e "  ${C}${pool#*|}${N}"
+    for d in $(_diag_pool "$kind" "$ru"); do
+      r=$(cat "$dir/$kind.$d" 2>/dev/null)
+      total=$((total + 1))
+      if [[ "$r" == ok* ]]; then
+        ok=$((ok + 1))
+        printf "    ${G}√${N} %-34s %5s мс\n" "$d" "${r#ok }"
+      else
+        printf "    ${R}×${N} %-34s ${R}нет ответа${N}\n" "$d"
+      fi
+    done
+  done
+  echo ""
+  echo -e "  Доступно: ${W}$ok из $total${N}. Недоступные домены при выдаче мимикрии пропускаются."
+}
+
+_diag_pool() {  # вид ru(0|1)
+  case "$1" in
+    tls)  if (( $2 )); then echo "${TLS_DOMAINS_RU[*]}"; else echo "${TLS_DOMAINS[*]}"; fi ;;
+    quic) if (( $2 )); then echo "${QUIC_DOMAINS_RU[*]} ${QUIC_DOMAINS[*]}"; else echo "${QUIC_DOMAINS[*]}"; fi ;;
+    sip)  echo "${SIP_DOMAINS[*]}" ;;
+    stun) echo "${STUN_DOMAINS[*]}" ;;
+    cps)  (( $2 )) && echo "${CPS_DOMAINS[*]}" ;;
+  esac
+  return 0
+}
+
+# Захват первых пакетов переподключившегося клиента и разбор: видны ли
+# пакеты мимикрии и под какой протокол они похожи.
+# «имя<TAB>ip:порт» клиентов, у которых есть endpoint (были на связи).
+_sniff_candidates() {
+  local pub ep name
+  while read -r pub ep; do
+    [[ "$ep" == "(none)" ]] && continue
+    name=$(clients_tsv | awk -F'\t' -v k="$pub" '$2 == k {print $1; exit}')
+    printf '%s\t%s\n' "${name:-?}" "$ep"
+  done < <(awg show "$AWG_IF" endpoints 2>/dev/null)
+}
+
+do_sniff_test() {
+  local rows=() i c
+  server_exists || { err "Сервер не создан"; return 1; }
+  mapfile -t rows < <(_sniff_candidates)
+  (( ${#rows[@]} )) || { warn "Нет подключённых клиентов — подключись и вернись сюда"; return 0; }
+  for i in "${!rows[@]}"; do echo -e "  ${C}$((i + 1)))${N} ${rows[$i]%%$'\t'*} ${D}${rows[$i]#*$'\t'}${N}"; done
+  read_choice c "${C}  Клиент (Enter = 1): ${N}" 1 "${#rows[@]}" 1
+  echo -e "  ${Y}На клиенте: отключись, подожди 3 секунды и подключись снова${N}"
+  pause
+  sniff_client "${rows[$((c - 1))]%%$'\t'*}"
+}
+
+# Захват первых пакетов переподключившегося клиента (20 с) и разбор.
+sniff_client() {  # имя
+  local port dev ep verdict pcap tag msg extra
+  server_exists || { err "Сервер не создан"; return 1; }
+  need_cmds tcpdump:tcpdump || return 1
+  ep=$(_sniff_candidates | awk -F'\t' -v n="$1" '$1 == n {print $2; exit}')
+  [[ -n "$ep" ]] || { err "Клиент $1 ещё не подключался — адреса нет"; return 1; }
+  mimicry_module_warnings
+  port=$(server_port)
+  dev=$(uplink_iface) || { err "Не определился внешний интерфейс"; return 1; }
+  mktmp pcap || return 1
+  info "Слушаю 20 секунд..."
+  timeout 20 tcpdump -i "$dev" -nn -c 30 "udp port $port and src host ${ep%:*}" -w "$pcap" &>/dev/null || true
+  [[ -s "$pcap" ]] || { warn "Ничего не поймано — клиент не переподключился или сменил IP"; return 0; }
+  while IFS='|' read -r tag msg extra; do
+    case "$tag" in
+      OK) echo -e "  ${G}√${N} $msg" ;;
+      INFO) echo -e "  ${D}· $msg${N}" ;;
+      VERDICT) verdict="$msg|$extra" ;;
+    esac
+  done < <(py pcap-analyze "$pcap" 2>&1)
+  case "${verdict%%|*}" in
+    PASS|OK) success_box "${verdict#*|}" ;;
+    *) warn "${verdict#*|}" ;;
+  esac
+  log_info "DPI-тест: ${ep%:*} → ${verdict:-?}"
+}
+
+do_client_dpi_hint() {
+  hdr "DPI со стороны клиента"
+  echo -e "  ${Y}Запускать на устройстве клиента, не на сервере.${N}"
+  echo -e "  ${W}Docker:${N}  ${G}docker run --rm -it --pull=always ghcr.io/runnin4ik/dpi-detector:latest${N}"
+  echo -e "  ${W}Python:${N}  ${G}git clone https://github.com/Runnin4ik/dpi-detector.git${N}"
+  echo -e "           ${G}cd dpi-detector && python -m pip install -r requirements.txt && python dpi_detector.py${N}"
+  echo -e "  ${D}Windows и macOS — готовые сборки в Releases репозитория.${N}"
+  echo ""
+  echo -e "  ${W}Что делать с результатом:${N}"
+  echo -e "  • рабочий у провайдера клиента домен → домен мимикрии (Клиенты → Сменить мимикрию)"
+  echo -e "  • подмена DNS / перехват UDP/53 → Туннели → Шифрованный DNS"
+  echo -e "  • обрыв после первых КБ → профиль «AmneziaVPN» и короче I1-I5"
+  echo -e "  ${D}Сторонний проект (MIT), awg2 его не ставит.${N}"
+}
+
+# Сводка для «awg2 --status» и меню диагностики.
+do_status() {
+  local n
+  hdr "AWG Toolza $VERSION_SHOW"
+  os_detect
+  echo -e "  Система   : $OS_LABEL, ядро $(uname -r)"
+  echo -e "  Компоненты: $(components_summary)"
+  if server_exists; then
+    n=$(clients_tsv | wc -l)
+    echo -e "  Сервер    : AWG $(server_proto), $(profile_label "$(server_profile)"), порт $(server_port), клиентов $n"
+    if iface_up; then echo -e "  ${AWG_IF}      : ${G}● поднят${N}"; else echo -e "  ${AWG_IF}      : ${R}○ не поднят${N}"; fi
+  else
+    echo -e "  Сервер    : ${D}не создан${N}"
+  fi
+  echo -e "  WARP      : $(_tun_state warp_is_up "$WARP_CONF" "$USQUE_CONF")"
+  echo -e "  Xray      : $(_tun_state xray_is_up "$XRAY_CONF")"
+  echo -e "  tun2socks : $(_tun_state t2s_is_up "$T2S_CONF")"
+  echo -e "  Exit-ноды : $(_tun_state exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
+  echo -e "  Каскад    : $(cascade_state_line)"
+  echo -e "  DNS       : $(dns_state_line)"
+  wgobf_installed && echo -e "  WG+обф.   : $(wgobf_running && echo -e "${G}● работает${N}" || echo -e "${R}○ не работает${N}")"
+  bot_installed && echo -e "  Бот       : $(unit_active "$BOT_UNIT" && echo -e "${G}● работает${N}" || echo -e "${Y}○ остановлен${N}")"
+  return 0
+}
+
+do_diag_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "Диагностика"
+    echo -e "  ${C}1)${N} Сводка состояния"
+    echo -e "  ${C}2)${N} Домены мимикрии ${D}— доступность с этого сервера${N}"
+    echo -e "  ${C}3)${N} Тест мимикрии ${D}— захват пакетов клиента${N}"
+    echo -e "  ${C}4)${N} DPI со стороны клиента"
+    echo -e "  ${C}5)${N} Модуль ядра и утилиты ${D}— подробный отчёт${N}"
+    echo -e "  ${C}6)${N} Куда идёт адрес ${D}— туннель, нода или напрямую для клиента${N}"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    case "$c" in
+      1) do_status ;;
+      2) do_check_domains || true ;;
+      3) do_sniff_test || true ;;
+      4) do_client_dpi_hint ;;
+      5) components_report || true ;;
+      6) do_diag_route || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+# ── Куда идёт адрес ───────────────────────────────────────
+# Для клиента и адреса (IP, домен или ссылка): каждый IPv4 адреса — решение
+# самого ядра (ip route get от имени клиента, с меткой «РФ напрямую», если
+# адрес в её наборе) и что раньше маршрута: «VK и Max» отбрасывает, клиент
+# заблокирован. Строки «ip<TAB>вид<TAB>устройство<TAB>пояснение»; вид:
+# warp | xray | t2s | exit | direct | rudirect | held | drop | blocked | none.
+# Ничего не меняет — только читает.
+DIAG_FWD="/proc/sys/net/ipv4/ip_forward"
+diag_route() {  # клиент адрес
+  local name="${1:-}" addr="${2:-}" row cip orig host ips=() ip kind dev note out mark tun xo
+  server_exists || { err "Сервер не создан"; return 1; }
+  row=$(clients_tsv | awk -F'\t' -v n="$name" '$1 == n {print; exit}')
+  [[ -n "$row" ]] || { err "Клиента $name нет"; return 1; }
+  # Через «|»: подряд идущие табы read схлопнул бы, и пустой срок сдвинул бы колонки
+  IFS='|' read -r _ _ cip _ orig _ <<< "${row//$'\t'/|}"
+  cip="${orig:-$cip}"; cip="${cip%%,*}"; cip="${cip%%/*}"; cip="${cip//[[:space:]]/}"
+  host="${addr//[[:space:]]/}"; host="${host,,}"
+  host="${host#*://}"; host="${host%%/*}"; host="${host%%\?*}"
+  [[ "$host" == *:* && "$host" != *:*:* ]] && host="${host%%:*}"
+  if valid_ip "$host"; then ips=("$host")
+  elif valid_domain "$host"; then
+    mapfile -t ips < <(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u | head -8)
+    (( ${#ips[@]} )) || { err "Домен $host не разрешается в IPv4 с этого сервера"; return 1; }
+  else
+    err "Нужен IPv4, домен или ссылка: $addr"; return 1
+  fi
+  tun=$(tunnel_conflict none)
+  for ip in "${ips[@]}"; do
+    kind="" dev="" note="" mark=""
+    if [[ -n "$orig" ]]; then
+      kind=blocked note="клиент заблокирован (срок или лимит трафика) — его трафик не идёт никуда"
+    elif vkblock_on && ipset test "$VKBLOCK_SET" "$ip" &>/dev/null; then
+      kind=drop note="сеть VK — отбрасывается («VK и Max мимо VPN»)"
+    elif rublock_on && ipset test "$RUBLOCK_SET" "$ip" &>/dev/null; then
+      kind=drop note="сеть России — клиенту отказ («РФ мимо VPN»): её пускают мимо туннеля"
+    else
+      rudirect_on && ipset test "$RUDIRECT_SET" "$ip" &>/dev/null && mark="${RUDIRECT_MARK%%/*}"
+      if ! ip link show "$AWG_IF" &>/dev/null; then
+        kind=none note="${AWG_IF} не поднят — проверить маршрут нельзя"
+      elif ! out=$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" ${mark:+mark "$mark"} 2>&1); then
+        if [[ "$(cat "$DIAG_FWD" 2>/dev/null)" == 0 ]]; then
+          kind=none note="пересылка пакетов на сервере выключена (ip_forward) — «Сервер → Починить»"
+        elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]] && tunfail_any_block; then
+          kind=held note="туннель лежит, режим «блокировать» — клиент ждёт его без интернета"
+        elif [[ "$out" == *nreachable* || "$out" == *"No route"* ]]; then
+          kind=none note="у ядра нет маршрута для клиента — «Туннели → Аварийный сброс» вернёт прямой"
+        else
+          kind=none note="ядро не ответило: ${out##*: }"
+        fi
+      else
+        dev=$(awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}' <<< "$out")
+        case "$dev" in
+          "$WARP_IF") kind=warp note="через WARP" ;;
+          "$T2S_IF") kind=t2s note="через tun2socks ($(t2s_proxy))" ;;
+          "$XRAY_IF")
+            kind=xray
+            xo=$(grep -E "^${cip//./\\.}\|" "$XRAY_PEERS" 2>/dev/null | head -1 | cut -d'|' -f2)
+            note="через Xray$([[ -n "$xo" ]] && echo ", свой выход $xo" || echo ", выход по умолчанию")"
+            xray_ru_on && note+="; внутри Xray РФ-сайты — напрямую по его правилам" ;;
+          awg-exit-*) kind=exit note="через exit-ноду ${dev#awg-exit-}"
+            [[ "$(exits_state_get balancer)" == ecmp ]] && ip route show table "$EXITS_TABLE" 2>/dev/null | grep -q nexthop \
+              && note+=" (балансировка: соединения делятся между нодами)" ;;
+          *)
+            if [[ -n "$mark" ]] && _rud_rpf_strict "$dev" \
+                 && [[ "$(ip -4 route get "$ip" from "$cip" iif "$AWG_IF" 2>/dev/null)" != *" dev $dev "* ]]; then
+              # Без метки клиент идёт в туннель: обратный путь — туда же, ответ на $dev отбросят
+              kind=none note="сеть России, но ответы отбросит строгий rp_filter на $dev — «РФ напрямую → Починить»"
+            elif [[ -n "$mark" ]] && rudirect_tg_on && _antiscan_covers <(_rud_tg_nets) "$ip"; then
+              kind=rudirect note="напрямую с сервера — Telegram («Telegram напрямую»)"
+            elif [[ -n "$mark" ]]; then kind=rudirect note="напрямую с сервера — сеть России («РФ напрямую»)"
+            elif [[ -n "$tun" ]]; then kind=direct note="напрямую с сервера — клиент не в туннеле ($tun)"
+            else kind=direct note="напрямую с сервера — туннели выключены"; fi ;;
+        esac
+      fi
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$ip" "$kind" "$dev" "$note"
+  done
+}
+
+do_diag_route() {
+  local name addr ip kind dev note
+  _pick_client || return 0
+  name="${CHOSEN%%$'\t'*}"
+  read_line addr "${C}  Адрес, домен или ссылка: ${N}"
+  [[ -n "$addr" ]] || return 0
+  echo ""
+  hdr "Куда идёт $addr у $name"
+  while IFS=$'\t' read -r ip kind dev note; do
+    case "$kind" in
+      warp|xray|t2s|exit) echo -e "  ${G}●${N} $ip — $note" ;;
+      direct|rudirect) echo -e "  ${C}●${N} $ip — $note" ;;
+      *) echo -e "  ${Y}▲${N} $ip — $note" ;;
+    esac
+  done < <(diag_route "$name" "$addr")
+}
+
+# ═════ menu ═════
+# Главное меню и шапка. Нумерация разделов — как в прежних версиях.
+
+show_header() {
+  local ch="" upd n prof st why
+  clear
+  [[ "$UPDATE_CHANNEL" == beta ]] && ch=" ${Y}[beta]${N}"
+  upd=$(update_available || true)
+  echo -e "${B}${LINE}${N}"
+  echo -e "  ${W}AWG Toolza $VERSION_SHOW${N}$ch${upd:+   ${G}⬆ есть $upd${N} ${D}— Обновление${N}}"
+  echo -e "  ${C}TG: @awgToolza${N}"
+  echo -e "${B}${LINE}${N}"
+  why=$(os_supported) || echo -e "  ${Y}▲ $why${N}"
+  echo -e "  Компоненты : $(components_summary)"
+  if server_exists; then
+    n=$(clients_tsv | wc -l)
+    prof="AWG $(server_proto), $(profile_label "$(server_profile)")"
+    if iface_up; then st="${G}● работает${N}"; else st="${R}○ не поднят${N}"; fi
+    echo -e "  Сервер     : ${W}$(endpoint_host):$(server_port)${N}  $st"
+    # Перехода на 3.1 здесь не предлагаем: 2.0 — такой же обычный выбор (Сервер → Протокол)
+    echo -e "  Профиль    : ${W}$prof${N}, клиентов ${W}$n${N}"
+  else
+    echo -e "  Сервер     : ${D}не создан — Сервер → Создать сервер${N}"
+  fi
+  echo -e "${B}${LINE}${N}"
+}
+
+do_server_menu() {
+  local c ep
+  while true; do
+    echo ""
+    hdr "Сервер"
+    ep=$(endpoint_domain)
+    echo -e "  ${C}1)${N} Установить компоненты"
+    echo -e "  ${C}2)${N} Создать сервер"
+    echo -e "  ${C}3)${N} Перезапустить ${AWG_IF}"
+    echo -e "  ${C}4)${N} Протокол и параметры AWG"
+    echo -e "  ${C}5)${N} Модуль ядра и утилиты"
+    echo -e "  ${C}6)${N} Проверить и починить"
+    echo -e "  ${C}7)${N} Endpoint ${D}— ${ep:-IP сервера}${N}"
+    echo -e "  ${Y}8)${N} Сбросить сервер"
+    echo -e "  ${C}9)${N} Антисканер ${D}— $(antiscan_on && echo "включён" || echo "сети сканеров РКН")${N}"
+    echo -e "  ${C}10)${N} Перенос из Amnezia ${D}— сервер из Docker-контейнера, клиенты без перевыдачи${N}"
+    echo -e "  ${C}11)${N} VK и Max мимо VPN ${D}— $(vkblock_on && echo "включено" || echo "клиенты VPN не ходят в сети VK")${N}"
+    echo -e "  ${C}12)${N} РФ мимо VPN ${D}— $(rublock_on && echo "включено" || echo "клиенты VPN не ходят в сети России")${N}"
+    echo -e "  ${C}13)${N} Почта: порт 25 ${D}— $(smtpblock_on && echo "закрыт для клиентов" || echo "открыт для клиентов")${N}"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0
+    case "$c" in
+      1) do_install || true ;;
+      2) do_create_server || true ;;
+      3) do_restart || true ;;
+      4) do_proto_menu || true; continue ;;
+      5) do_components_menu || true; continue ;;
+      6) do_repair || true ;;
+      7) do_endpoint_menu || true ;;
+      8) do_reset_server || true ;;
+      9) do_antiscan_menu || true; continue ;;
+      10) do_amnezia_menu || true ;;
+      11) do_vkblock_menu || true; continue ;;
+      12) do_rublock_menu || true; continue ;;
+      13) do_smtpblock_menu || true; continue ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+do_backup_menu() {
+  local c
+  while true; do
+    echo ""
+    hdr "Бэкапы ${D}($BACKUP_DIR)${N}"
+    echo -e "  ${C}1)${N} Создать бэкап"
+    echo -e "  ${C}2)${N} Восстановить"
+    echo -e "  ${C}3)${N} Пароль бэкапов ${D}— $(backup_key_on && echo "задан" || echo "файлы с сервера без шифрования")${N}"
+    echo -e "  ${W}0)${N} ← Назад"
+    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0
+    case "$c" in
+      1) do_backup || true ;;
+      2) do_restore || true ;;
+      3) do_backup_key || true ;;
+      0) return 0 ;;
+    esac
+    pause
+  done
+}
+
+_need_server() {
+  server_exists && return 0
+  warn "Сначала создай сервер: Сервер → Создать сервер"
+  pause
+  return 1
+}
+
+main_menu() {
+  local c post="${1:-}"
+  while true; do
+    show_header
+    if [[ -n "$post" ]]; then
+      if [[ "$post" == "$VERSION" ]]; then success_box "Скрипт перезапущен ($VERSION)"
+      else success_box "Обновлено: $post → $VERSION"; fi
+      post=""
+    fi
+    echo ""
+    echo -e "  ${C}1)${N} Сервер          ${D}— установка${N}"
+    echo -e "  ${C}2)${N} Клиенты         ${D}— конфиги${N}"
+    echo -e "  ${C}3)${N} Диагностика     ${D}— проверки${N}"
+    echo -e "  ${C}4)${N} Бэкапы          ${D}— сохранить${N}"
+    echo -e "  ${C}5)${N} Туннели и DNS   ${D}— WARP, Xray${N}"
+    echo -e "  ${C}6)${N} Telegram-бот    ${D}— управление${N}"
+    echo -e "  ${R}7)${N} Удаление        ${D}— очистка${N}"
+    echo -e "  ${M}8)${N} Обновление      ${D}— $(update_channel_label)${N}"
+    echo -e "  ${C}9)${N} WG + обфускатор ${D}— $(wgobf_installed && echo "установлен" || echo "как Phobos")${N}"
+    echo -e "  ${C}w)${N} Веб-панель      ${D}— $(web_installed && { web_active && echo "работает" || echo "остановлена"; } || echo "в браузере")${N}"
+    echo -e "  ${W}0)${N} Выход"
+    read_choice c "${C}  Выбор [0-9, w]: ${N}" 0 9 "" "w"
+    case "$c" in
+      1) do_server_menu ;;
+      2) _need_server && { do_clients_menu || true; } ;;
+      3) do_diag_menu ;;
+      4) do_backup_menu ;;
+      5) do_tunnels_menu ;;
+      6) do_bot_menu ;;
+      7) do_danger_menu ;;
+      8) do_update_menu ;;
+      9) do_wgobf_menu ;;
+      w) do_web_menu ;;
+      0) echo -e "\n  ${G}В путь!${N} ${D}t.me/awgToolza${N}\n"; return 0 ;;
+    esac
+  done
+}
+
+# ═════ api ═════
+# Машинный интерфейс для Telegram-бота: awg2 api КОМАНДА [аргументы].
+#
+# Каждый вызов печатает одну строку JSON:
+#   {"ok": true, "rc": 0, "data": ..., "log": "вывод без цвета", "error": ""}
+# data — результат для кнопок и списков, log — тот же текст, что видит
+# пользователь меню, error — последняя строка «×» при неудаче.
+# Бот вызывает те же функции-ядра, что и меню: поведение у них одно.
+#
+# Большие входные данные (конфиг exit-ноды, профиль WARP) идут через stdin.
+# Долгое (сборка модуля, установка, обновление) запускается задачей:
+#   awg2 api job start КОМАНДА...      → data.id
+#   awg2 api job status ID [СМЕЩЕНИЕ]  → состояние, новый кусок журнала, итог
+# Задача живёт в своём юните systemd и переживает перезапуск бота — поэтому
+# через неё бот может обновить, перезапустить и удалить самого себя.
+#
+# Изменяющие команды выполняются по одной (flock); чтение — без очереди.
+
+API_VERSION=1
+API_MODE=0          # 1 — вызов пришёл из awg2 api (например, от бота)
+API_JOBS="" API_LOCK="" API_LOG="" API_DATA="" API_IN="" API_RESULT="" API_SELF=""
+API_STDIN_READ=0
+API_ARGS=()
+
+# ── JSON ──────────────────────────────────────────────────
+# Строка для py json-kv: «ключ[:тип]<TAB>значение». Типы: n число, b да/нет,
+# j готовый JSON, f содержимое файла; без типа — строка; списки — _kvl, _kvr.
+_kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
+# Список и таблица из stdin — одной строкой для json-kv (элементы через \x1f):
+# JSON соберёт тот же Python, что и ответ. Через «:j "$(… | py json-list)"»
+# каждый список стоил отдельного запуска Python — на слабом VPS ~0,1 с
+_kvl() {  # ключ < строки → список непустых строк
+  local kv_lines=() IFS=$'\x1f'
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  printf '%s:L\t%s\n' "$1" "${kv_lines[*]}"
+}
+_kvr() {  # ключ колонка[:тип]... < строки TSV → список объектов (как py json-rows)
+  local k="$1" c kv_lines=() IFS=,
+  shift; c="$*"
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  IFS=$'\x1f'
+  printf '%s:R=%s\t%s\n' "$k" "$c" "${kv_lines[*]}"
+}
+_b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
+# Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
+_n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
+# Данные команды — строки как есть, с заголовком «#awg2-defer»: JSON из них
+# соберёт ответ (py api-envelope) тем же запуском Python. Отдельный Python на
+# данные стоил на слабом VPS ~0,1 с на команду, в пакете — на каждую
+_api_defer() {  # преобразователь [аргументы] < строки → $API_DATA
+  local IFS=$'\t' l
+  {
+    printf '#awg2-defer\t%s\n' "$*"
+    while IFS= read -r l || [[ -n "$l" ]]; do printf '%s\n' "$l"; done
+  } > "$API_DATA"
+}
+api_obj() { _api_defer json-kv; }
+api_rows() { _api_defer json-rows "$@"; }
+api_list() { _api_defer json-list; }
+
+_api_usage() { err "Использование: awg2 api $*"; return 2; }
+
+# stdin читается только командами, которым он нужен: иначе вызов из
+# скрипта с открытым, но пустым stdin ждал бы его конца вечно.
+_api_wants_stdin() {
+  case "$1 ${2:-}" in
+    "exits add"|"warp import") return 0 ;;
+    # Пароль бэкапа — только когда его явно передают словом «pass»
+    "backup inspect"|"backup restore") [[ " ${*:3} " == *" pass "* ]] ;;
+    "backup key") [[ "${3:-}" == set ]] ;;
+    # Адрес подписки — секрет: через stdin, не в аргументах (их видно в ps)
+    "xray sub") [[ "${3:-}" == set ]] ;;
+    *) return 1 ;;
+  esac
+}
+_api_stdin() {
+  (( API_STDIN_READ )) && return 0
+  API_STDIN_READ=1
+  [[ -t 4 ]] || cat <&4 > "$API_IN"
+}
+
+# «up» — работает, «off» — настроен и выключен, «none» — не настроен.
+_api_tun() {
+  local check="$1" f
+  shift
+  "$check" &>/dev/null && { echo up; return; }
+  for f in "$@"; do [[ -e "$f" ]] && { echo off; return; }; done
+  echo none
+}
+
+# Срок клиента: unix-время, +30d / +12h / +45m или дата для date -d.
+# Значение приходит от бота и панели: в арифметику bash попадают только
+# цифры, проверенные регуляркой, — bash вычисляет содержимое переменной как
+# выражение, и непроверенная строка могла бы выполнить команду.
+_api_ts() {
+  local v="$1" n re_date='^[0-9A-Za-z :./+-]{1,40}$'
+  if [[ "$v" =~ ^\+([0-9]{1,6})([dhm])$ ]]; then
+    n=$((10#${BASH_REMATCH[1]}))
+    case "${BASH_REMATCH[2]}" in d) n=$((n * 86400)) ;; h) n=$((n * 3600)) ;; m) n=$((n * 60)) ;; esac
+    echo $(( $(date +%s) + n ))
+  elif [[ "$v" =~ ^[0-9]{1,12}$ ]]; then
+    echo $((10#$v))
+  elif [[ "$v" =~ $re_date ]]; then
+    date -d "$v" +%s 2>/dev/null
+  fi
+  return 0
+}
+
+# ── Сводка ────────────────────────────────────────────────
+_api_status() {
+  local n=0
+  _api_ro_prefetch units markers
+  os_detect
+  # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
+  # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
+  public_ip_cached >/dev/null
+  update_check_async || true
+  upstream_refresh_async || true
+  country_refresh_async || true
+  # Число клиентов — по секциям [Peer], без разбора конфига Python'ом
+  server_exists && n=$(grep -ciE '^[[:space:]]*\[[[:space:]]*peer[[:space:]]*\][[:space:]]*(#.*)?$' "$SERVER_CONF" || true)
+  {
+    _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"
+    _kv channel "$UPDATE_CHANNEL"; _kv update "$(update_available || true)"
+    _kv host "$(hostname)"; _kv ip "$(public_ip_cached)"; _kv country "$(server_country)"
+    _kv country_auto "$(country_auto)"; _kv country_manual:b "$(_b country_is_manual)"; _kv country_votes "$(country_votes)"
+    _kv uptime:n "$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"
+    _kv os "$OS_LABEL"; _kv kernel "$(uname -r)"
+    _kv components.installed:b "$(_b command -v awg)"
+    _kv components.module "$(mod_tag)"; _kv components.tools "$(tools_tag)"
+    _kv components.loaded:b "$(_b mod_loaded)"
+    _kv components.module_update "$(mod_update_available)"
+    _kv components.tools_update "$(tools_update_available)"
+    _kv components.reboot "$(reboot_reason)"
+    _kv components.kernel_gap "$(kernel_gap_line)"
+    _kv components.kernel_new "$(kernel_ready_new)"
+    _kv components.kernel_auto:b "$(_b kfix_on)"
+    _kv components.kernel_fix "$(kfix_failed && echo fail)"
+    _kv components.kernel_fix_why "$(kfix_failed && _kfix_get WHY)"
+    _kv server.exists:b "$(_b server_exists)"
+    if server_exists; then
+      _kv server.up:b "$(_b iface_up)"
+      _kv server.proto "$(server_proto)"; _kv server.profile "$(server_profile)"
+      _kv server.profile_label "$(profile_label)"
+      _kv server.port:n "$(server_port)"; _kv server.net "$(server_net)"
+      _kv server.endpoint "$(endpoint_host):$(server_port)"; _kv server.domain "$(endpoint_domain)"
+      _kv server.region "$(server_region)"; _kv server.mtu:n "$(conf_iface_get MTU)"
+      _kv server.mimicry "$(conf_marker AWG_MIMICRY)"; _kv server.clients:n "$n"
+      # Онлайн — рукопожатие за последние 3 минуты
+      _kv server.online:n "$(awg show "$AWG_IF" latest-handshakes 2>/dev/null \
+        | awk -v now="$(date +%s)" '$2 > 0 && now - $2 < 180' | wc -l)"
+    fi
+    _kv tunnels.warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
+    _kv tunnels.warp_failed:b "$(_b warp_failed)"
+    _kv tunnels.warp_block:b "$(_b tunfail_block warp)"
+    _kv tunnels.xray "$(_api_tun xray_is_up "$XRAY_CONF")"
+    # Для оповещений бота: Xray включён, а не работает (down|notraffic)
+    if [[ -f "$XRAY_STATE" ]]; then
+      _kv tunnels.xray_fail "$(xray_fail)"; _kv tunnels.xray_block:b "$(_b tunfail_block xray)"
+    fi
+    _kv tunnels.tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
+    _kv tunnels.exits "$(_api_tun exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
+    # Для оповещений бота: упавшие ноды «имя:причина,…», общий выход сейчас
+    if exits_is_up; then
+      _kv tunnels.exits_dead "$(exits_dead_list)"; _kv tunnels.exits_active "$(exits_shared_now)"
+      _kv tunnels.exits_block:b "$(_b tunfail_block exits)"
+    fi
+    _kv tunnels.cascade:n "$(cascade_count)"
+    if dns_installed; then _kv tunnels.dns "$(dns_running && echo up || echo off)"
+    else _kv tunnels.dns none; fi
+    if wgobf_installed; then _kv wgobf "$(wgobf_running && echo up || echo off)"; else _kv wgobf none; fi
+    _kv bot.installed:b "$(_b bot_installed)"; _kv bot.active:b "$(_b unit_active "$BOT_UNIT")"
+    _kv bot.version "$(bot_version)"
+  } | api_obj
+}
+
+# ── Сервер ────────────────────────────────────────────────
+_api_server() {
+  local a="${1:-}" rc=0
+  shift || true
+  case "$a" in
+    info)
+      _api_ro_prefetch markers
+      # Поддержка 3.1 — из кэша (модуль, tools и сборка в памяти не менялись):
+      # server info зовут почти все экраны бота и панели, а проба на сервере
+      # 2.0 — это пробный интерфейс на каждый вызов. Сервера ещё нет — мастеру
+      # нужен тот же честный ответ, что и меню.
+      proto31_cached || rc=$?
+      {
+        _kv installed:b "$(_b command -v awg)"; _kv exists:b "$(_b server_exists)"
+        _kv proto31:b "$([[ $rc == 0 ]] && echo 1 || echo 0)"
+        # Почему нет 3.1: components | tools | module | check (не прошла проба)
+        _kv proto31_why "$([[ $rc == 0 ]] || proto_why 3.1)"
+        _kv reboot "$(reboot_reason)"
+        # Глобальный IPv6 сервера — для входа клиентов по IPv6 (пусто — нет)
+        _kv ipv6 "$(public_ip6)"
+        if server_exists; then
+          _kv up:b "$(_b iface_up)"; _kv proto "$(server_proto)"
+          _kv profile "$(server_profile)"; _kv profile_label "$(profile_label)"
+          _kv port:n "$(server_port)"; _kv net "$(server_net)"; _kv mtu:n "$(conf_iface_get MTU)"
+          _kv endpoint "$(endpoint_host):$(server_port)"; _kv domain "$(endpoint_domain)"
+          _kv region "$(server_region)"; _kv mimicry "$(conf_marker AWG_MIMICRY)"
+          _kv mimicry_domain "$(conf_marker AWG_MIMICRY_DOMAIN)"; _kv obf_level "$(conf_marker AWG_OBF_LEVEL)"
+          _kv clients:n "$(client_files | grep -c . || true)"
+        fi
+      } | api_obj
+      return 0 ;;
+    install) do_install ;;
+    create)
+      server_create_opts "$@" || return 1
+      { _kv client "$S_FIRST_CLIENT"; _kv file "$(client_file "$S_FIRST_CLIENT")"; } | api_obj ;;
+    restart) do_restart ;;
+    params)
+      server_exists || { err "Сервер не создан"; return 1; }
+      local sub="${1:-}" k v
+      shift || true
+      case "$sub" in
+        ""|check)
+          params_check "$@" || return 1
+          {
+            _kv proto "$(server_proto)"; _kv mtu:n "$(conf_iface_get MTU)"
+            _kv clients:n "$(client_files | grep -c . || true)"
+            while IFS=$'\t' read -r k v; do _kv "values.$k" "$v"; done <<< "$PARAMS_KEYS"
+            _kvl errors <<< "$PARAMS_ERR"; _kvl warnings <<< "$PARAMS_WARN"
+            _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
+          } | api_obj ;;
+        gen)
+          [[ "${1:-pro}" =~ ^(lite|pro)$ ]] || { _api_usage "server params gen [lite|pro]"; return; }
+          params_gen "${1:-pro}" || return 1
+          { _kv proto "$(server_proto)"
+            while IFS=$'\t' read -r k v; do [[ -n "$k" ]] && _kv "values.$k" "$v"; done <<< "$PARAMS_GEN"; } | api_obj ;;
+        set)
+          server_params_set "$@" || return 1
+          { _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
+            _kv clients:n "$PARAMS_CLIENTS"; } | api_obj ;;
+        *) _api_usage "server params [check|gen [lite|pro]|set [force]] [Ключ=значение...]" ;;
+      esac ;;
+    proto)
+      [[ "${1:-}" =~ ^(2\.0|3\.1)$ ]] || { _api_usage "server proto 2.0|3.1"; return; }
+      server_exists || { err "Сервер не создан"; return 1; }
+      server_regen_params "$1" ;;
+    repair)
+      do_repair; rc=$?
+      { _kv issues:n "$REPAIR_ISSUES"; _kv fixed:n "$REPAIR_FIXED"; } | api_obj
+      return "$rc" ;;
+    endpoint)
+      [[ -n "${1:-}" ]] || { _api_usage "server endpoint ДОМЕН|ip [keep]"; return; }
+      endpoint_set "$([[ "$1" == ip ]] || echo "$1")" "$([[ "${2:-}" == keep ]] && echo 0 || echo 1)" ;;
+    reset) server_reset ;;
+    reboot) server_reboot ;;
+    *) _api_usage "server info|install|create [ключ=значение...]|restart|params [check|set [force]] [Ключ=значение...]|proto 2.0|3.1|repair|endpoint ДОМЕН|ip [keep]|reset|reboot" ;;
+  esac
+}
+
+# ── Модуль ядра и amneziawg-tools ─────────────────────────
+_api_module() {
+  local a="${1:-}" f
+  shift || true
+  case "$a" in
+    report)
+      {
+        _kv kernel "$(uname -r)"; installed_kernels | _kvl kernels
+        _kv module "$(mod_tag)"; _kv tools "$(tools_tag)"; _kv loaded:b "$(_b mod_loaded)"
+        _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"
+        _kv module_latest "$(upstream_latest mod)"; _kv tools_latest "$(upstream_latest tools)"
+        _kv reboot "$(reboot_reason)"; _kv secure_boot:b "$(_b secure_boot_on)"
+        _kv kernel_gap "$(kernel_gap_line)"
+        _kv kernel_new "$(kernel_ready_new)"; _kv kernel_auto:b "$(_b kfix_on)"
+        _kv kernel_fix "$(kfix_failed && echo fail)"; _kv kernel_fix_why "$(kfix_failed && _kfix_get WHY)"
+        _kv backups:n "$(mod_backups | grep -c . || true)"
+      } | api_obj
+      components_report ;;
+    check)
+      upstream_refresh || { err "Нет доступа к github.com — версии не проверены"; return 1; }
+      { _kv module "$(upstream_latest mod)"; _kv tools "$(upstream_latest tools)"
+        _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"; } | api_obj
+      ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)" ;;
+    tags)
+      upstream_tags "$MOD_REPO" | head -15 | api_list
+      # Пустой список — только заголовок данных
+      (( $(grep -c . "$API_DATA") > 1 )) || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
+    update)
+      local tag="" force=""
+      for f in "$@"; do if [[ "$f" == force ]]; then force=force; else tag="$f"; fi; done
+      [[ -z "$tag" || "$tag" =~ ^v?[0-9][0-9A-Za-z._-]*$ ]] || { err "Тег вида v3.1.20260906"; return 1; }
+      mod_update_flow "$tag" "$force" ;;
+    tools) tools_update_flow "${1:-}" ;;
+    all) components_update_flow ;;
+    reload) mod_reload ;;
+    rebuild) mod_rebuild_all ;;
+    # Таймер: ядро без модуля — заголовки и сборка (force — без паузы после неудачи)
+    autofix) mod_autofix "${1:-}" ;;
+    backups)
+      while IFS= read -r f; do printf '%s\t%s\t%s\n' "$f" "${f##*/}" "$(stat -c %Y "$f")"; done < <(mod_backups) \
+        | api_rows path name time:n ;;
+    rollback)
+      [[ -n "${1:-}" ]] || { _api_usage "module rollback ФАЙЛ"; return; }
+      mod_rollback "$1" ;;
+    *) _api_usage "module report|check|tags|update [ТЕГ] [force]|tools [force]|all|reload|rebuild|autofix [force]|backups|rollback ФАЙЛ" ;;
+  esac
+}
+
+# ── Клиенты ───────────────────────────────────────────────
+_api_clients() {
+  local a="${1:-}" dump
+  shift || true
+  case "$a" in
+    list|"")
+      server_exists || { echo '[]' > "$API_DATA"; return 0; }
+      mktmp dump || return 1
+      awg show "$AWG_IF" dump > "$dump" 2>/dev/null || true
+      py clients-json "$SERVER_CONF" "$dump" "$CLIENT_DIR" "$WARP_PEERS" "$XRAY_PEERS" "$EXITS_PEERS" "$TRAFFIC_DB" > "$API_DATA" ;;
+    bulk) _api_clients_bulk "$@" ;;
+    del) _api_clients_del "$@" ;;
+    export)
+      clients_export || return 1
+      { _kv file "$EXPORT_PATH"; } | api_obj ;;
+    purge-blocked) clients_purge_blocked ;;
+    clean) clients_clean ;;
+    *) _api_usage "clients list|bulk ИМЕНА|ПРЕФИКС:ЧИСЛО [ключ=значение...]|del ИМЯ,ИМЯ...|export|purge-blocked|clean" ;;
+  esac
+}
+
+# clients del a,b,c — как «Удалить → Несколько по именам» в меню: копия
+# awg0.conf рядом, затем по одному. data — список удалённых.
+_api_clients_del() {
+  local n pub names=() gone=() parts=()
+  [[ -n "${1:-}" ]] || { _api_usage "clients del ИМЯ,ИМЯ..."; return; }
+  server_exists || { err "Сервер не создан"; return 1; }
+  IFS=',' read -r -a parts <<< "$1"
+  for n in "${parts[@]}"; do
+    n="${n// /}"
+    [[ -n "$n" ]] && names+=("$n")
+  done
+  cp -a "$SERVER_CONF" "${SERVER_CONF}.pre_delete.$(date +%s)"
+  for n in "${names[@]}"; do
+    pub=$(client_pub "$n")
+    if [[ -z "$pub" ]]; then warn "Нет клиента: $n"; continue; fi
+    client_delete "$pub" && gone+=("$n")
+  done
+  printf '%s\n' "${gone[@]}" | api_list
+  (( ${#gone[@]} )) || { err "Никого не удалил"; return 1; }
+}
+
+# Разбор «expire= mimicry= dns= mtu=» → переменные _O_*.
+_O_EXPIRE="" _O_MIM="" _O_DNS="" _O_MTU=""
+_api_client_opts() {
+  local kv v
+  _O_EXPIRE="" _O_MIM=server _O_DNS="1.1.1.1, 1.0.0.1" _O_MTU="" _O_ENTRY=""
+  for kv in "$@"; do
+    v="${kv#*=}"
+    case "${kv%%=*}" in
+      expire) if [[ -n "$v" ]]; then
+                _O_EXPIRE=$(_api_ts "$v")
+                [[ "$_O_EXPIRE" =~ ^[0-9]+$ ]] || { err "Срок не распознан: $v"; return 1; }
+                (( _O_EXPIRE > $(date +%s) + 60 )) || { err "Срок уже прошёл: $v"; return 1; }
+              fi ;;
+      mimicry) _O_MIM="$v" ;;
+      dns) valid_dns_list "$v" || { err "dns: IPv4 через запятую"; return 1; }; _O_DNS="$v" ;;
+      mtu) [[ "$v" =~ ^[0-9]+$ ]] && (( v >= 1280 && v <= 1500 )) || { err "mtu: 1280-1500"; return 1; }
+           _O_MTU="$v" ;;
+      entry) [[ "$v" == direct || -n "$(py entry "$SERVER_CONF" get "$v" 2>/dev/null)" ]] \
+               || { err "Точки входа «$v» нет"; return 1; }
+             _O_ENTRY="$v" ;;
+      *) err "Неизвестный параметр: ${kv%%=*}"; return 1 ;;
+    esac
+  done
+}
+
+# clients bulk a,b,c | префикс:число [опции] — мимикрия генерируется один раз.
+_api_clients_bulk() {
+  local spec="${1:-}" names=() parts=() n i prefix count part addr created=()
+  [[ -n "$spec" ]] || { _api_usage "clients bulk ИМЯ,ИМЯ... | ПРЕФИКС:ЧИСЛО [expire=] [mimicry=] [dns=] [mtu=] [entry=]"; return; }
+  shift
+  server_exists || { err "Сервер не создан"; return 1; }
+  _api_client_opts "$@" || return 1
+  if [[ "$spec" =~ ^([A-Za-z0-9_-]{1,27}):([0-9]+)$ ]]; then
+    prefix="${BASH_REMATCH[1]}"; count="${BASH_REMATCH[2]}"
+    (( count >= 1 && count <= 200 )) || { err "Число клиентов: 1-200"; return 1; }
+    i=1
+    while (( ${#names[@]} < count && i < 10000 )); do
+      printf -v n '%s-%03d' "$prefix" "$i"
+      _name_free "$n" && names+=("$n")
+      i=$((i + 1))
+    done
+  else
+    IFS=',' read -r -a parts <<< "$spec"
+    for part in "${parts[@]}"; do
+      n="${part//[[:space:]]/}"
+      [[ -n "$n" ]] || continue
+      if [[ " ${names[*]} " == *" $n "* ]] || ! _name_free "$n"; then warn "Пропущено: $n (занято или недопустимо)"; continue; fi
+      names+=("$n")
+    done
+  fi
+  (( ${#names[@]} )) || { err "Нет имён для создания"; return 1; }
+  [[ -n "$_O_MTU" ]] || _O_MTU=$(conf_iface_get MTU)
+  mimicry_from_spec "$_O_MIM" || return 1
+  for n in "${names[@]}"; do
+    addr=$(free_client_ip) || { warn "Подсеть заполнена — стоп"; break; }
+    client_add "$n" "$addr" "$_O_DNS" "$_O_MTU" "$_O_EXPIRE" || { warn "$n: не создан"; continue; }
+    ok "$n → $addr"
+    created+=("$n")
+  done
+  printf '%s\n' "${created[@]}" | api_list
+  (( ${#created[@]} )) || { err "Ни один клиент не создан"; return 1; }
+  success_box "Создано клиентов: ${#created[@]} из ${#names[@]}"
+}
+
+_api_client() {
+  local a="${1:-}" name="${2:-}" f
+  [[ -n "$name" ]] || { _api_usage "client add|del|rename|conf|mimicry|expire|unexpire|limit|limit-reset|limit-mode|speed|reissue|entry ИМЯ ..."; return; }
+  shift 2
+  case "$a" in
+    add)
+      _api_client_opts "$@" || return 1
+      client_create "$name" "$_O_EXPIRE" "$_O_MIM" "$_O_DNS" "$_O_MTU" || return 1
+      f=$(client_file "$name")
+      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
+    del) client_remove "$name" ;;
+    rename)
+      [[ -n "${1:-}" ]] || { _api_usage "client rename СТАРОЕ НОВОЕ"; return; }
+      client_rename "$name" "$1" ;;
+    conf)
+      f=$(client_file "$name")
+      [[ -f "$f" ]] || { client_no_conf "$name"; return 1; }
+      { _kv name "$name"; _kv file "$f"; _kv size:n "$(stat -c %s "$f")"; _kv text:f "$f"; } | api_obj ;;
+    mimicry)
+      [[ -n "${1:-}" ]] || { _api_usage "client mimicry ИМЯ none|server|профиль[:уровень[:домен[:бюджет]]]"; return; }
+      client_set_mimicry "$name" "$1" || return 1
+      f=$(client_file "$name")
+      { _kv name "$name"; _kv file "$f"; _kv mimicry "$(mimicry_tag)"; _kv packets:n "${#I_LINES[@]}"
+        _kv text:f "$f"; } | api_obj ;;
+    expire)
+      [[ -n "${1:-}" ]] || { _api_usage "client expire ИМЯ unix-время|+30d|+12h|дата"; return; }
+      client_expire_set "$name" "$(_api_ts "$1")" ;;
+    unexpire) client_expire_clear "$name" ;;
+    entry)
+      [[ -n "${1:-}" ]] || { _api_usage "client entry ИМЯ ВХОД|direct"; return; }
+      client_entry_set "$name" "$1" || return 1
+      f=$(client_file "$name")
+      { _kv name "$name"; _kv endpoint "$(client_endpoint "$name")"; _kv file "$f"
+        [[ -f "$f" ]] && _kv text:f "$f"; } | api_obj ;;
+    limit)
+      [[ -n "${1:-}" ]] || { _api_usage "client limit ИМЯ 50G|500M|off [month|total]"; return; }
+      client_limit_set "$name" "$1" "${2:-month}" ;;
+    limit-reset) client_limit_reset "$name" ;;
+    limit-mode)
+      [[ -n "${1:-}" ]] || { _api_usage "client limit-mode ИМЯ block|Мбит/с"; return; }
+      client_limit_mode "$name" "$1" ;;
+    speed)
+      [[ -n "${1:-}" ]] || { _api_usage "client speed ИМЯ Мбит/с|off"; return; }
+      client_speed_set "$name" "$1" ;;
+    reissue)
+      client_reissue "$name" || return 1
+      f=$(client_file "$name")
+      { _kv name "$name"; _kv file "$f"; _kv text:f "$f"; } | api_obj ;;
+    *) _api_usage "client add|del|rename|conf|mimicry|expire|unexpire|limit|limit-reset|limit-mode|speed|reissue|entry ИМЯ ..." ;;
+  esac
+}
+
+# chain — сколько пакетов войдёт в цепочку: крупный QUIC под предел длины
+# I1-I5 влезает один, и «цепочка» из него — тот же I1.
+_api_mimicry() {
+  local i id label hint
+  for i in "${MIMICRY_INFO[@]}"; do
+    IFS='|' read -r id label hint <<< "$i"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$id" "$label" "$hint" "$(_profile_needs_domain "$id" && echo 1 || echo 0)" \
+      "$(_cps_fit "$(cps_default_budget "$id")" "$(_cps_pkt_len "$id")")"
+  done | api_rows id label hint domain:b chain:n
+}
+
+# ── Трафик по дням ────────────────────────────────────────
+_api_traffic() {
+  local tr wtr name="" days=30
+  case "${1:-}" in
+    daily)
+      # Два аргумента — всегда «ИМЯ|all ДНЕЙ»: имя клиента может быть числом
+      if (( $# >= 3 )); then name="$2"; [[ "$3" =~ ^[0-9]+$ ]] && days="$3"
+      elif [[ "${2:-}" =~ ^[0-9]+$ ]]; then days="$2"
+      else name="${2:-}"; fi
+      [[ "$name" == all ]] && name=""
+      server_exists || { err "Сервер не создан"; return 1; }
+      mktmp tr || return 1
+      awg show "$AWG_IF" transfer > "$tr" 2>/dev/null || true
+      py traffic-daily "$SERVER_CONF" "$TRAFFIC_DB" "$tr" "$name" "$days" > "$API_DATA" ;;
+    now)
+      # Счётчики прямо сейчас — панель считает по ним живую скорость:
+      # клиенты awg0 и отдельно клиенты WG + обфускатора (wgobf0)
+      server_exists || { err "Сервер не создан"; return 1; }
+      mktmp tr || return 1
+      mktmp wtr || return 1
+      awg show "$AWG_IF" transfer > "$tr" 2>/dev/null || true
+      if wgobf_installed; then wg show "$WGOBF_IF" transfer > "$wtr" 2>/dev/null || true; fi
+      py traffic-now "$SERVER_CONF" "$tr" "$WGOBF_WG_CONF" "$wtr" > "$API_DATA" ;;
+    *) _api_usage "traffic daily [ИМЯ|all] [ДНЕЙ] | now" ;;
+  esac
+}
+
+# ── Диагностика ───────────────────────────────────────────
+_api_diag() {
+  case "${1:-}" in
+    status) _api_ro_prefetch units markers; do_status ;;
+    domains) domains_check "$([[ "${2:-}" == ru ]] && echo ru || echo world)" ;;
+    sniff-list) _sniff_candidates | api_rows name endpoint ;;
+    sniff)
+      [[ -n "${2:-}" ]] || { _api_usage "diag sniff ИМЯ"; return; }
+      sniff_client "$2" ;;
+    dpi-hint) do_client_dpi_hint ;;
+    route)
+      [[ -n "${3:-}" ]] || { _api_usage "diag route КЛИЕНТ АДРЕС"; return; }
+      local rows
+      # err пишет в stdout: при отказе он в rows — вернуть его в журнал
+      if ! rows=$(diag_route "$2" "$3"); then printf '%s\n' "$rows"; return 1; fi
+      { _kv client "$2"; _kv input "$3"
+        _kv ip "$(clients_name_ip | awk -F'|' -v n="$2" '$1 == n {print $2; exit}')"
+        printf '%s\n' "$rows" | _kvr rows ip kind dev note; } | api_obj ;;
+    *) _api_usage "diag status|domains world|ru|sniff-list|sniff ИМЯ|dpi-hint|route КЛИЕНТ АДРЕС" ;;
+  esac
+}
+
+# ── Бэкапы ────────────────────────────────────────────────
+_api_backup() {
+  local a="${1:-}" p
+  shift || true
+  case "$a" in
+    create)
+      backup_create archive "${1:-}" "${2:-}" || return 1
+      { _kv path "$BACKUP_PATH"; _kv size:n "$(stat -c %s "$BACKUP_PATH")"; } | api_obj ;;
+    list)
+      while IFS= read -r p; do
+        printf '%s\t%s\t%s\t%s\t%s\n' "$p" "${p##*/}" "$([[ -d "$p" ]] && echo 1 || echo 0)" \
+          "$(stat -c %Y "$p")" "$(du -sb "$p" 2>/dev/null | cut -f1)"
+      done < <(_restore_list) | api_rows path name full:b time:n size:n ;;
+    inspect)
+      [[ -n "${1:-}" ]] || { _api_usage "backup inspect ПУТЬ [pass] (pass — пароль в stdin)"; return; }
+      _api_backup_pass "$@"
+      _restore_prepare "$1" || return $?
+      { _kv encrypted:b "$(_b backup_encrypted "$1")"
+        _kv clients:n "$(find "$RESTORE_SRC" -maxdepth 1 -name '*_awg[23].conf' | grep -c . || true)"
+        _kv wgobf:b "$(_b test -d "$RESTORE_SRC/wgobf/etc")"
+        _kv tunnels:b "$(_b test -f "$RESTORE_SRC/tunnels.tar.gz")"
+        _kv warp:b "$(_b test -d "$RESTORE_SRC/warp")"
+        _kv meta:f "$RESTORE_SRC/backup_meta.txt"; } | api_obj ;;
+    restore)
+      [[ -n "${1:-}" ]] || { _api_usage "backup restore ПУТЬ [wgobf] [tunnels] [pass] (pass — пароль в stdin)"; return; }
+      _api_backup_pass "$@"
+      backup_restore "$@" ;;
+    pack)
+      [[ -n "${1:-}" ]] || { _api_usage "backup pack ПУТЬ"; return; }
+      backup_pack "$1" || return 1
+      { _kv path "$PACK_PATH"; _kv name "${PACK_PATH##*/}"; _kv size:n "$(stat -c %s "$PACK_PATH")"
+        _kv encrypted:b "$PACK_ENC"; } | api_obj ;;
+    key)
+      case "${1:-}" in
+        ""|status) { _kv set:b "$(_b backup_key_on)"; _kv iter:n "$BACKUP_ENC_ITER"; } | api_obj ;;
+        set) _api_stdin; backup_key_set < "$API_IN" ;;
+        clear) backup_key_clear ;;
+        *) _api_usage "backup key [status]|set (пароль — stdin)|clear" ;;
+      esac ;;
+    *) _api_usage "backup create [auto [ХРАНИТЬ]]|list|inspect ПУТЬ [pass]|restore ПУТЬ [wgobf] [tunnels] [pass]|pack ПУТЬ|key [status|set|clear]" ;;
+  esac
+}
+
+# Пароль к зашифрованному бэкапу — первой строкой stdin, если среди слов
+# команды есть «pass» (без него stdin не читается: вызов из скрипта с
+# открытым stdin ждал бы его конца)
+_api_backup_pass() {  # слова команды
+  [[ " ${*:2} " == *" pass "* ]] || return 0
+  _api_stdin
+  [[ -s "$API_IN" ]] && RESTORE_PASS="$API_IN"
+  return 0
+}
+
+# ── Туннели ───────────────────────────────────────────────
+_api_tunnels() {
+  local file name ip on
+  case "${1:-}" in
+    status|"")
+      _api_ro_prefetch units
+      { _kv warp "$(_api_tun warp_is_up "$WARP_CONF" "$USQUE_CONF")"
+        _kv xray "$(_api_tun xray_is_up "$XRAY_CONF")"
+        _kv tun2socks "$(_api_tun t2s_is_up "$T2S_CONF")"
+        _kv exits "$(_api_tun exits_is_up "$EXITS_DIR"/awg-exit-*.conf)"
+        _kv cascade:n "$(cascade_count)"
+        if dns_installed; then _kv dns "$(dns_running && echo up || echo off)"; else _kv dns none; fi
+        _kv active "$(tunnel_conflict none)"
+        _kv rudirect:b "$(_b rudirect_on)"
+        _kv fail_block:b "$(_b tunfail_any_block)"
+        _kv held "$(for n in $TUNFAIL_NAMES; do tunfail_held "$n" && tunfail_label "$n"; done | paste -sd, -)"
+        # Счётчики интерфейсов туннелей (для карточек и сводки панели): есть — поднят
+        for i in "$WARP_IF" "$XRAY_IF" "$T2S_IF"; do
+          [[ -r "/sys/class/net/$i/statistics/rx_bytes" ]] || continue
+          printf '%s\t%s\t%s\n' "$i" "$(_n cat "/sys/class/net/$i/statistics/rx_bytes")" \
+            "$(_n cat "/sys/class/net/$i/statistics/tx_bytes")"
+        done | _kvr ifs iface rx:n tx:n; } | api_obj ;;
+    panic) tunnels_panic_reset quiet; ok "Туннели выключены — клиенты идут напрямую" ;;
+    clients)
+      case "${2:-}" in
+        warp) file="$WARP_PEERS" ;; xray) file="$XRAY_PEERS" ;;
+        *) _api_usage "tunnels clients warp|xray"; return ;;
+      esac
+      # Списка ещё нет — туннель при включении возьмёт всех клиентов
+      clients_name_ip | while IFS='|' read -r name ip; do
+        if [[ ! -f "$file" ]] || peers_has "$file" "$ip"; then on=1; else on=0; fi
+        printf '%s\t%s\t%s\n' "$name" "$ip" "$on"
+      done | api_rows name ip on:b ;;
+    client)
+      [[ -n "${3:-}" ]] || { _api_usage "tunnels client warp|xray ИМЯ|all|none [on|off]"; return; }
+      tunnel_client "$2" "$3" "${4:-}" ;;
+    fail)
+      case "${2:-}" in
+        ""|list) tunfail_rows | api_rows name label mode enabled:b up:b held:b ;;
+        set)
+          [[ -n "${4:-}" ]] || { _api_usage "tunnels fail set warp|xray|t2s|exits|all direct|block"; return; }
+          tunfail_set "$3" "$4" ;;
+        *) _api_usage "tunnels fail [list]|set warp|xray|t2s|exits|all direct|block" ;;
+      esac ;;
+    *) _api_usage "tunnels status|panic|clients warp|xray|client warp|xray ИМЯ|all|none [on|off]|fail [list|set ...]" ;;
+  esac
+}
+
+_api_warp() {
+  local a="${1:-}" be
+  shift || true
+  be=$(warp_backend)
+  case "$a" in
+    status)
+      _api_ro_prefetch units
+      # Подпись страны — в этой оболочке: её же спросит текстовый журнал
+      [[ -s "$WARP_SCOUT_COUNTRY" ]] && cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)" >/dev/null
+      { _kv backend "$be"; _kv up:b "$(_b warp_is_up)"
+        _kv configured:b "$(_b warp_configured)"
+        _kv failed:b "$(_b test -f "$WARP_STATE.failed")"
+        _kv health:b "$(_b unit_active awg-warp-healthcheck.timer)"
+        _kv wg_possible:b "$(_b warp_wg_possible)"; _kv usque_possible:b "$(_b warp_usque_possible)"
+        # Для карточки: интерфейс, адрес Cloudflare, рукопожатие (wg) и счётчики
+        _kv iface "$WARP_IF"
+        _kv endpoint "$([[ "$be" == wg ]] && sed -n 's/^[[:space:]]*Endpoint[[:space:]]*=[[:space:]]*//p' "$WARP_CONF" 2>/dev/null | head -1)"
+        _kv hs:n "$(if [[ "$be" == wg ]]; then _n awk 'NR == 1 {print $2}' < <("$(warp_tool)" show "$WARP_IF" latest-handshakes 2>/dev/null); else echo 0; fi)"
+        _kv rx:n "$(_n cat "/sys/class/net/$WARP_IF/statistics/rx_bytes")"
+        _kv tx:n "$(_n cat "/sys/class/net/$WARP_IF/statistics/tx_bytes")"
+        _kv scout "$([[ -x "$WARPSCOUT_BIN" ]] && _warpscout_version)"
+        # Обфускация AmneziaWG в профиле (wg), автопилот и страна поиска узла
+        _kv obfs "$([[ "$be" == wg ]] && warp_obfs_line)"
+        _kv autopilot:b "$(_b test -f "$WARP_AUTOPILOT")"
+        _kv country "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)"
+        _kv country_label "$(cc_label "$(cat "$WARP_SCOUT_COUNTRY" 2>/dev/null)")"; } | api_obj
+      warp_status ;;
+    install) if [[ "$be" == wg ]]; then warp_wg_install; else warp_usque_install; fi ;;
+    up) warp_up ;;
+    down) warp_down ;;
+    restart) warp_down quiet; warp_up ;;
+    # Для уведомлений бота: отвечает ли поднятый warp0. С health-check
+    # проверяет он сам — тогда без пинга, кроме «probe ping» (бот ждёт конца
+    # сбоя); failover — клиентов увёл health-check
+    probe)
+      local h=0
+      unit_active awg-warp-healthcheck.timer && h=1
+      { _kv up:b "$(_b warp_is_up)"; _kv health:b "$h"
+        _kv failover:b "$(_b test -f "$WARP_STATE.failed")"
+        if { (( ! h )) || [[ "${1:-}" == ping ]]; } && warp_is_up; then _kv ok:b "$(_b warp_ping)"; fi; } | api_obj ;;
+    health)
+      case "${1:-}" in
+        on) warp_health_on ;; off) warp_health_off; ok "Health-check выключен" ;;
+        *) _api_usage "warp health on|off" ;;
+      esac ;;
+    license)
+      [[ -n "${1:-}" ]] || { _api_usage "warp license КЛЮЧ"; return; }
+      [[ "$be" == wg ]] || { err "Warp+ — только для бэкенда wg"; return 1; }
+      warp_license_set "$1" ;;
+    import)
+      [[ "$be" == wg ]] || { err "Импорт профиля — только для бэкенда wg"; return 1; }
+      _api_stdin
+      [[ -s "$API_IN" ]] || { err "Профиль wgcf-profile.conf передаётся через stdin"; return 1; }
+      warp_import < "$API_IN" ;;
+    endpoint) warp_endpoint_best "${1:-}" ;;
+    # Страны с дата-центрами Cloudflare (по запросу — найденные): выбор страны поиска узла
+    countries) py colo-countries "$@" > "$API_DATA" ;;
+    obfs) warp_obfs_find "${1:-auto}" ;;
+    autopilot) warp_autopilot "${1:-}" ;;
+    scout-update) warpscout_update ;;
+    backend)
+      [[ "${1:-}" =~ ^(wg|usque)$ ]] || { _api_usage "warp backend wg|usque"; return; }
+      warp_set_backend "$1" ;;
+    remove) warp_uninstall ;;
+    *) _api_usage "warp status|install|up|down|restart|probe [ping]|health on|off|license КЛЮЧ|import (stdin)|endpoint [СТРАНА|auto]|obfs [СТРАНА|auto]|countries [ЗАПРОС]|autopilot on|off|scout-update|backend wg|usque|remove" ;;
+  esac
+}
+
+_api_xray() {
+  local a="${1:-}"
+  shift || true
+  case "$a" in
+    status)
+      local inst=0 bal=off main="" obs='{}' outs=()
+      # Конфиг — один Python на весь статус (и на текстовый журнал после него)
+      _api_ro_prefetch clients; _xray_facts
+      if xray_installed; then inst=1 bal=$_XF_BAL main=$_XF_MAIN obs=$_XF_OBS outs=("${_XF_OUTS[@]}"); fi
+      { _kv installed:b "$inst"; _kv up:b "$(_b xray_is_up)"
+        _kv version "$(xray_version)"
+        _kv mode "$(xray_state_get tun_mode)"
+        printf '%s\n' "${_XF_TAGS[@]}" | _kvl tags
+        _kv balancer "$bal"; _kv main "$main"; _kv obs:j "$obs"
+        _kv per_client:b "$( (( inst )) && _b xray_tun_supported || echo 0)"
+        xray_client_outs | tr '|' '\t' | _kvr clients name ip out
+        # Выходы для карточек: протокол, защита, транспорт, адрес
+        printf '%s\n' "${outs[@]}" | _kvr outs tag proto sec net host port:n name
+        _kv ru:b "$(_b xray_ru_on)"; _kv fail "$(xray_fail)"; _kv sub:b "$(_b xray_sub_on)"; } | api_obj
+      xray_status ;;
+    # Трафик через выход работающего Xray (бот: выход отвалился на ходу).
+    # up — Xray и маршруты клиентов работают; ok — ответ через SOCKS Xray
+    probe)
+      local up=0 ok=0 why=""
+      ip link show "$XRAY_IF" &>/dev/null && unit_active "$XRAY_ROUTING_UNIT" && up=1
+      if (( up )); then why=$(socks_probe "$XRAY_SOCKS") && ok=1; fi
+      { _kv up:b "$up"; _kv ok:b "$ok"; _kv why "$why"; } | api_obj ;;
+    install) xray_install update ;;
+    add)
+      [[ -n "${1:-}" ]] || { _api_usage "xray add ССЫЛКА"; return; }
+      xray_add_link "$1" ;;
+    del)
+      [[ -n "${1:-}" ]] || { _api_usage "xray del ТЕГ"; return; }
+      xray_del_tag "$1" ;;
+    balancer)
+      [[ "${1:-}" =~ ^(random|roundRobin|leastPing|leastLoad|off)$ ]] \
+        || { _api_usage "xray balancer random|roundRobin|leastPing|leastLoad|off"; return; }
+      xray_installed || { err "Xray не установлен"; return 1; }
+      xray_balancer "$1" ;;
+    # Observatory: url|interval|concurrency — только при leastPing/leastLoad
+    observatory)
+      xray_installed || { err "Xray не установлен"; return 1; }
+      case "${1:-}" in
+        ""|get) { _kv obs:j "$(py xray-observatory-get "$XRAY_CONF")"; } | api_obj ;;
+        url|interval|concurrency)
+          [[ -n "${2:-}" ]] || { _api_usage "xray observatory url|interval|concurrency ЗНАЧЕНИЕ"; return; }
+          xray_observatory "$1" "$2" ;;
+        *) _api_usage "xray observatory get|url URL|interval 10s|15s|30s|1m|2m|concurrency on|off" ;;
+      esac ;;
+    main)
+      [[ -n "${1:-}" ]] || { _api_usage "xray main ТЕГ"; return; }
+      xray_main_set "$1" ;;
+    client)
+      [[ -n "${2:-}" ]] || { _api_usage "xray client ИМЯ ТЕГ|default"; return; }
+      xray_client_out "$1" "$2" ;;
+    up) xray_up ;;
+    down) xray_down ;;
+    restart) xray_restart ;;
+    ru)
+      [[ "${1:-}" =~ ^(on|off)$ ]] || { _api_usage "xray ru on|off"; return; }
+      xray_ru_set "$1" ;;
+    ru-update) xray_ru_update ;;
+    sub) _api_xray_sub "$@" ;;
+    diag) xray_diagnose ;;
+    fix) xray_fix ;;
+    remove) xray_uninstall ;;
+    *) _api_usage "xray status|probe|install|add ССЫЛКА|del ТЕГ|balancer СТРАТЕГИЯ|observatory …|main ТЕГ|client ИМЯ ТЕГ|default|up|down|restart|ru on|off|ru-update|sub …|diag|fix|remove" ;;
+  esac
+}
+
+# Подписка Xray. set — адрес первой строкой stdin; insecure — согласие на http
+_api_xray_sub() {
+  local a="${1:-status}" url=""
+  shift || true
+  case "$a" in
+    status)
+      local upd every; upd=$(_xsub_num UPDATED); every=$(xray_sub_every)
+      { _kv set:b "$(_b xray_sub_on)"; _kv site "$(xray_sub_on && xray_sub_site)"
+        _kv insecure:b "$( [[ "$(_xsub_get INSECURE)" == 1 ]] && echo 1 || echo 0)"
+        _kv title "$(_xsub_get TITLE)"; _kv count:n "$(_xsub_num COUNT)"; _kv skipped:n "$(_xsub_num SKIPPED)"
+        _kv updated:n "$upd"; _kv checked:n "$(_xsub_num CHECKED)"; _kv error "$(_xsub_get ERROR)"
+        _kv every:n "$every"; _kv next:n "$( (( upd )) && echo $(( upd + every * 3600 )) || echo 0)"
+        _kv up:n "$(_xsub_num UP)"; _kv down:n "$(_xsub_num DOWN)"; _kv total:n "$(_xsub_num TOTAL)"
+        _kv expire:n "$(_xsub_num EXPIRE)"; } | api_obj ;;
+    set)
+      _api_stdin
+      IFS= read -r url < "$API_IN" || true
+      url="${url%$'\r'}"; url="${url#"${url%%[![:space:]]*}"}"; url="${url%"${url##*[![:space:]]}"}"
+      [[ -n "$url" ]] || { err "Адрес подписки передаётся первой строкой stdin"; return 1; }
+      xray_sub_set "$url" "${1:-}" ;;
+    update) xray_sub_update "${1:-}" ;;
+    off) xray_sub_off ;;
+    *) _api_usage "xray sub [status]|set [insecure] (адрес — stdin)|update|off" ;;
+  esac
+}
+
+_api_t2s() {
+  case "${1:-}" in
+    status) { _kv up:b "$(_b t2s_is_up)"; _kv proxy "$(t2s_proxy)"; } | api_obj ;;
+    up) t2s_up "${2:-}" ;;
+    down) t2s_down ;;
+    remove) t2s_uninstall ;;
+    *) _api_usage "t2s status|up [IP:ПОРТ]|down|remove" ;;
+  esac
+}
+
+_api_exits() {
+  local a="${1:-}" n
+  shift || true
+  case "$a" in
+    status)
+      _api_ro_prefetch units
+      { _kv up:b "$(_b exits_is_up)"; _kv mode "$(exits_state_get mode)"; _kv new "$(exits_new_get)"
+        _kv balancer "$(exits_state_get balancer)"; _kv single "$(exits_state_get single_exit)"
+        exits_order | _kvl order; _kv active "$(exits_is_up && exits_shared_now)"
+        _kv watch:b "$(_b unit_active "$EXITS_HEALTH_TIMER")"; _kv block:b "$(_b tunfail_block exits)"
+        exits_node_rows | _kvr nodes name up:b endpoint hs:n rx:n tx:n proto health since:n why || true; } | api_obj
+      # Проверка выхода в интернет через каждую ноду (до 5 с на ноду) — только по
+      # «exits status check», для экрана exit-нод: список клиентов, обзор и туннели
+      # зовут status на каждом открытии и ждать её не должны
+      exits_status; exits_list "$([[ "${1:-}" == check ]] || echo fast)" ;;
+    add)
+      [[ -n "${1:-}" ]] || { _api_usage "exits add ИМЯ < конфиг"; return; }
+      _api_stdin
+      [[ -s "$API_IN" ]] || { err "Конфиг ноды передаётся через stdin"; return 1; }
+      exits_node_add "$1" "$API_IN" || return 1
+      exits_reapply ;;
+    del)
+      [[ -n "${1:-}" ]] || { _api_usage "exits del ИМЯ"; return; }
+      exits_node_del "$1" ;;
+    up) exits_up "${1:-}" ;;
+    down) exits_down ;;
+    balance)
+      [[ -n "${1:-}" ]] || { _api_usage "exits balance single НОДА|ecmp"; return; }
+      exits_balance "$1" "${2:-}" ;;
+    order)
+      [[ -n "${1:-}" ]] || { _api_usage "exits order НОДА [НОДА...]"; return; }
+      exits_set_order "$@" ;;
+    mode) exits_mode "${1:-}" ;;
+    new) exits_new "${1:-}" ;;
+    client)
+      # all / none без второго аргумента — все клиенты; с ним — клиент с таким именем
+      [[ "${1:-}" == all || "${1:-}" == none || -n "${2:-}" ]] || { _api_usage "exits client ИМЯ off|shared|НОДА | all | none"; return; }
+      exits_client "$1" "${2:-}" ;;
+    *) _api_usage "exits status [check]|add ИМЯ (stdin)|del ИМЯ|up [all|peers]|down|mode all|peers|balance single НОДА|ecmp|order НОДА...|new off|shared|client ИМЯ off|shared|НОДА|all|none" ;;
+  esac
+}
+
+_api_cascade() {
+  local a="${1:-}" p in dst out cm on
+  shift || true
+  case "$a" in
+    list)
+      cascade_rules | while IFS='|' read -r p in dst out cm; do
+        on=0
+        grep -qE -- "$(cascade_tag "$p" "$in")\"?( |$)" <<< "$(iptables-save -t nat 2>/dev/null)" && on=1
+        printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$in" "$dst" "$out" "$cm" "$on"
+      done | api_rows proto in:n dst out:n comment applied:b ;;
+    add)
+      [[ -n "${3:-}" ]] || { _api_usage "cascade add udp|tcp|both ПОРТ IP [ПОРТ_ЦЕЛИ] [КОММЕНТАРИЙ]"; return; }
+      cascade_rule_add "$1" "$2" "$3" "${4:-$2}" "${*:5}" ;;
+    del)
+      [[ -n "${2:-}" ]] || { _api_usage "cascade del udp|tcp ПОРТ"; return; }
+      cascade_rule_del "$1" "$2" ;;
+    reapply) cascade_reapply ;;
+    clear) cascade_clear ;;
+    remove) cascade_uninstall quiet ;;
+    diag) cascade_diagnose ;;
+    *) _api_usage "cascade list|add ...|del ПРОТО ПОРТ|reapply|clear|remove|diag" ;;
+  esac
+}
+
+# РФ напрямую: клиенты в туннеле — к сетям России мимо него.
+_api_rudirect() {
+  local a="${1:-}" p b e
+  shift || true
+  case "$a" in
+    ""|status)
+      read -r p b <<< "$(rudirect_counters)"
+      { _kv enabled:b "$(_b rudirect_on)"; _kv active:b "$(_b rudirect_rules_ok)"
+        read -r -a e <<< "$(_rud_get ENTRIES)"
+        _kv ru:n "${e[0]:-0}"; _kv mine:n "${e[1]:-0}"; _kv excl:n "${e[2]:-0}"
+        _kv updated:n "$(_rud_get UPDATED)"; _kv src "$(_rud_get SRC)"; _kv error "$(_rud_get ERROR)"
+        _kv packets:n "${p:-0}"; _kv bytes:n "${b:-0}"
+        rudirect_list direct | _kvl direct
+        rudirect_list tunnel | _kvl tunnel
+        _kv xray_ru:b "$(_b xray_ru_on)"; _kv tg:b "$(_b rudirect_tg_on)"
+        _kv abroad "$(rudirect_abroad || true)"; } | api_obj ;;
+    on) rudirect_enable ;;
+    off) rudirect_disable ;;
+    update) rudirect_update ;;
+    repair) rudirect_repair ;;
+    tg) rudirect_tg_set "${1:-}" ;;
+    add)
+      [[ -n "${2:-}" ]] || { _api_usage "rudirect add direct|tunnel АДРЕС"; return; }
+      rudirect_list_add "$1" "$2" ;;
+    del)
+      [[ -n "${2:-}" ]] || { _api_usage "rudirect del direct|tunnel АДРЕС|all"; return; }
+      rudirect_list_del "$1" "$2" ;;
+    *) _api_usage "rudirect status|on|off|update|repair|tg on|off|add direct|tunnel АДРЕС|del direct|tunnel АДРЕС|all" ;;
+  esac
+}
+
+# Точки входа (каскад). Строка с пустым именем — «напрямую», первая в списке.
+# check — итог последней проверки (ok|fail|unknown, пусто — не проверялся):
+# по нему бот и панель решают, можно ли выдавать вход клиентам.
+_api_entry() {
+  local a="${1:-}"
+  shift || true
+  case "$a" in
+    ""|list)
+      server_exists || { err "Сервер не создан"; return 1; }
+      { printf '\t%s\t%s\t%s\tok\t0\n' "$(entry_direct)" "$(py entry "$SERVER_CONF" direct | grep -c . || true)" \
+          "$([[ -z "$(entry_default_get)" ]] && echo 1 || echo 0)"
+        _entry_rows_checked; } | api_rows name addr clients:n default:b check checked:n ;;
+    clients)
+      [[ -n "${2:-}" ]] || { _api_usage "entry clients ИМЯ|direct КЛИЕНТ,КЛИЕНТ..."; return; }
+      entry_assign_clients "$1" "$2" || return 1
+      cut -f1 <<< "$ENTRY_OUT" | api_list ;;
+    add)
+      [[ -n "${2:-}" ]] || { _api_usage "entry add ИМЯ ХОСТ:ПОРТ"; return; }
+      entry_add "$1" "$2" ;;
+    add-ipv6)
+      entry_add_ipv6 "${1:-}" || return 1
+      { _kv name "$ENTRY_NAME"; _kv addr "$(py entry "$SERVER_CONF" get "$ENTRY_NAME")"; } | api_obj ;;
+    set)
+      [[ -n "${2:-}" ]] || { _api_usage "entry set ИМЯ ХОСТ:ПОРТ"; return; }
+      entry_set "$1" "$2" ;;
+    del)
+      [[ -n "${1:-}" ]] || { _api_usage "entry del ИМЯ"; return; }
+      entry_del "$1" ;;
+    check)
+      [[ -n "${1:-}" ]] || { _api_usage "entry check ИМЯ"; return; }
+      entry_check "$1" ;;
+    default)
+      [[ -n "${1:-}" ]] || { _api_usage "entry default ИМЯ|direct"; return; }
+      entry_default "$1" ;;
+    all)
+      [[ -n "${1:-}" ]] || { _api_usage "entry all ИМЯ|direct"; return; }
+      entry_assign_all "$1" ;;
+    *) _api_usage "entry list|add ИМЯ ХОСТ:ПОРТ|add-ipv6 [ИМЯ]|set ИМЯ ХОСТ:ПОРТ|del ИМЯ|check ИМЯ|default ИМЯ|direct|all ИМЯ|direct|clients ИМЯ|direct A,B" ;;
+  esac
+}
+
+_api_dns() {
+  local a="${1:-}" i
+  shift || true
+  case "$a" in
+    status)
+      { _kv installed:b "$(_b dns_installed)"; _kv running:b "$(_b dns_running)"
+        _kv intercept:b "$(_b dns_rules_ok)"
+        _kv upstream "$(sed -n 's/^server_names[[:space:]]*=[[:space:]]*//p' "$DNS_PROXY_CONF" 2>/dev/null | tr -d "[]'\"" | head -1)"
+        for i in "${DNS_PRESETS[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr presets names label
+        for i in "${DNS_POPULAR[@]}"; do printf '%s\t%s\n' "${i%%|*}" "${i#*|}"; done | _kvr popular name label
+      } | api_obj
+      dns_status ;;
+    install) dns_install "${1:-}" ;;
+    restart) dns_restart ;;
+    upstream)
+      [[ -n "${1:-}" ]] || { _api_usage "dns upstream ИМЯ[,ИМЯ...]"; return; }
+      dns_set_upstream "$*" ;;
+    remove) dns_uninstall "${1:-}" ;;
+    *) _api_usage "dns status|install [force]|restart|upstream ИМЕНА|remove [purge]" ;;
+  esac
+}
+
+_api_wgobf() {
+  local a="${1:-}" name dir f dump now pub ip hs rx tx u="" uout=""
+  shift || true
+  case "$a" in
+    status)
+      # Настройки и службы профилей — раз на вызов; ufw медленный (Python) — один
+      # вызов на все порты (и с диска, пока правила те же)
+      _api_ro_prefetch units wgobf
+      wgobf_installed && { uout=$(ufw_status_text); u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout"); }
+      { _kv installed:b "$(_b wgobf_installed)"; _kv running:b "$(_b wgobf_running)"
+        _kv version "$WGOBF_VERSION"
+        if wgobf_installed; then
+          _kv endpoint "$(wgobf_get ENDPOINT):$(wgobf_get PORT)"; _kv masking "$(wgobf_get MASKING)"
+          _kv clean:b "$(wgobf_get ALLOW_CLEAN)"; _kv clients:n "$(wgobf_clients | grep -c . || true)"
+          # off — UFW выключен; closed — включён, а порт обфускатора не открыт
+          _kv ufw "$u"
+          # Выход для всех и новых клиентов и туннели на выбор: none | off | up,
+          # свои выходы Xray (если Xray их умеет) и exit-ноды
+          _kv route "$(r=$(wgobf_get ROUTE); echo "${r:-direct}")"
+          _kv warp "$(if warp_is_up; then echo up; elif warp_configured; then echo off; else echo none; fi)"
+          _kv xray "$(if ! xray_installed; then echo none; elif xray_is_up; then echo up; else echo off; fi)"
+          { xray_installed && xray_tun_supported && xray_tags; } | _kvl xray_tags
+          _kv exits "$(if [[ -z "$(exits_nodes)" ]]; then echo none; elif exits_is_up; then echo up; else echo off; fi)"
+          exits_nodes | _kvl exit_nodes
+          # Основной профиль (max-dummy, idle-timeout), профили, профиль новых и IPv6 в туннеле
+          _wgobf_preset main; _kv dummy:n "$PP_DUMMY"; _kv idle:n "$PP_IDLE"
+          _kv default "$(wgobf_default_preset)"; _kv ph_version "$WGOBF_PH_VERSION"
+          _api_wgobf_presets "$uout" | _kvr presets name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw
+          _kv ipv6:b "$([[ "$(wgobf_get IPV6)" == 1 ]] && echo 1 || echo 0)"; _kv net6 "$(wgobf_get NET6)"
+          _kv ipv6_why "$(wgobf_ipv6_why 2>/dev/null || true)"
+        fi; } | api_obj
+      wgobf_installed && wgobf_status "$u" "$uout"
+      return 0 ;;
+    install) wgobf_install_opts "$@" ;;
+    presets)
+      wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
+      _api_wgobf_presets "$(ufw_status_text)" | api_rows name port:n masking obfb:n dummy:n idle:n engine running:b clients:n ufw ;;
+    preset)
+      a="${1:-}"; shift || true
+      case "$a" in
+        add) wgobf_preset_add "$@" ;; set) wgobf_preset_set "$@" ;;
+        del) wgobf_preset_del "${1:-}" ;; default) wgobf_preset_default "${1:-}" ;;
+        key) wgobf_rotate_key "${1:-}" ;;
+        *) _api_usage "wgobf preset add|set ИМЯ [port=] [masking=STUN|NONE|MEDIA] [obfb=] [dummy=] [idle=]|del|default|key ИМЯ" ;;
+      esac ;;
+    assign) wgobf_assign "${1:-}" "${2:-}" ;;
+    ipv6) wgobf_ipv6 "${1:-}" ;;
+    clients)
+      wgobf_installed || { echo '[]' > "$API_DATA"; return 0; }
+      # Конфиг, маршруты, профили и счётчики WireGuard — по разу на весь список,
+      # дальше без программ на клиента (было по десятку awk и grep на каждого)
+      local -A hsm=() rxm=() txm=()
+      local route preset ip6 k
+      _wgobf_peers_load; _wgobf_routes_load; _wgobf_client_presets
+      now=${EPOCHSECONDS:-$(date +%s)}
+      while IFS=$' \t' read -r k _ _ _ hs rx tx _; do
+        [[ -n "$k" && -z "${hsm[$k]+x}" ]] || continue
+        hsm[$k]=$hs; rxm[$k]=$rx; txm[$k]=$tx
+      done < <(wg show "$WGOBF_IF" dump 2>/dev/null | tail -n +2 || true)
+      while IFS= read -r name; do
+        if [[ -n "$name" ]]; then
+          pub=${_WPP[$name]:-}; _wgobf_ips "${_WPA[$name]:-}"; ip=$_WIP4; ip6=$_WIP6; preset=${_WCP[$name]:-main}
+        else
+          pub=$(wgobf_client_pub "$name"); ip=$(wgobf_client_ip "$name"); ip6=$(wgobf_client_ip6 "$name")
+          preset=$(wgobf_client_preset "$name")
+        fi
+        if [[ -n "$ip" ]]; then route=${_WRT[$ip]:-direct}; else route=$(wgobf_route_of "$ip"); fi
+        # Рукопожатие и трафик с подъёма wgobf0 (счётчики WireGuard)
+        hs="" rx="" tx=""          # у нового клиента строки в dump нет: прошлый не тянется
+        [[ -n "$pub" ]] && { hs=${hsm[$pub]:-}; rx=${rxm[$pub]:-}; tx=${txm[$pub]:-}; }
+        [[ "${hs:-}" =~ ^[0-9]+$ ]] && (( hs > 0 )) && hs=$((now - hs)) || hs=""
+        [[ "${rx:-}" =~ ^[0-9]+$ ]] || rx=0; [[ "${tx:-}" =~ ^[0-9]+$ ]] || tx=0
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$ip" "$hs" "$rx" "$tx" "$route" "$preset" "$pub" "$ip6"
+      done < <(wgobf_clients) | api_rows name ip ago:n rx:n tx:n route preset pub ip6 ;;
+    route) wgobf_route_set "${1:-}" "${2:-}" ;;
+    rename)
+      [[ -n "${1:-}" && -n "${2:-}" ]] || { _api_usage "wgobf rename СТАРОЕ НОВОЕ"; return; }
+      wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
+      wgobf_rename_client "$1" "$2" ;;
+    add|del|bundle)
+      name="${1:-}"
+      [[ -n "$name" ]] || { _api_usage "wgobf $a ИМЯ"; return; }
+      wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
+      case "$a" in
+        add) wgobf_add_client "$name" "${2:-}" || return 1 ;;
+        del) wgobf_delete_client "$name"; return ;;
+        bundle) grep -qxF -- "$name" <<< "$(wgobf_clients)" || { err "Клиента $name нет"; return 1; } ;;
+      esac
+      dir="$WGOBF_CLIENTS/$name"
+      wgobf_bundle_fresh "$name" || return 1
+      { _kv name "$name"; _kv dir "$dir"; _kv phobos:f "$dir/phobos-link.txt"
+        _kv preset "$(wgobf_client_preset "$name")"; _kv pub "$(wgobf_client_pub "$name")"
+        for f in wg.conf obfuscator.conf wg-direct.conf phobos.conf keenetic.txt README.txt install-linux.sh; do
+          if [[ -f "$dir/$f" ]]; then printf '%s\t%s\n' "$f" "$dir/$f"; fi
+        done | _kvr files name path; } | api_obj ;;
+    restart) wgobf_installed || { err "WG + обфускатор не установлен"; return 1; }
+             wgobf_restart && ok "Перезапущено" ;;
+    masking) wgobf_set_masking "${1:-}" ;;
+    clean) wgobf_set_clean "${1:-}" ;;
+    rotate-key) wgobf_rotate_key ;;
+    remove) wgobf_remove quiet ;;
+    *) _api_usage "wgobf status|install [ключ=значение...]|clients|add ИМЯ [ПРОФИЛЬ]|del|bundle ИМЯ|rename СТАРОЕ НОВОЕ|route ИМЯ|all direct|warp|xray[:выход]|exits[:нода]|restart|masking STUN|NONE|clean 0|1|rotate-key|presets|preset ...|assign КЛИЕНТ ПРОФИЛЬ|ipv6 on|off|remove" ;;
+  esac
+}
+
+# Профили: основной первым — имя, порт, маскировка, obfuscate-bytes (в конфигах),
+# max-dummy, idle, движок, служба работает, клиентов, порт в UFW (off|open|closed)
+_api_wgobf_presets() {  # вывод ufw status
+  local p u
+  _wgobf_client_presets
+  for p in main $(wgobf_presets); do
+    _wgobf_preset "$p" || continue
+    if [[ "$p" == main ]]; then u="$WGOBF_UNIT"; else u=$(_wgobf_preset_unit "$p"); fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$p" "$PP_PORT" "$PP_MASK" "$PP_EOBFB" "$PP_DUMMY" "$PP_IDLE" \
+      "$(_wgobf_engine "$PP_MASK" "$PP_OBFB")" "$(_b unit_active "$u")" "${_WPC[$p]:-0}" \
+      "$(ufw_port_state "$PP_PORT/udp" "${1:-}")"
+  done
+}
+
+# ── Обновление, бот, удаление ─────────────────────────────
+_api_update() {
+  local a="${1:-}" v c
+  shift || true
+  case "$a" in
+    status)
+      v=$(update_available || true)
+      { _kv version "$VERSION_SHOW"; _kv channel "$UPDATE_CHANNEL"; _kv repo "$UPDATE_REPO"
+        _kv available "$v"; _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj ;;
+    check)
+      v=$(update_peek) || { err "Канал обновлений недоступен ($UPDATE_REPO)"; return 1; }
+      { _kv version "$VERSION_SHOW"; _kv latest "$v"; _kv channel "$UPDATE_CHANNEL"
+        _kv newer:b "$( (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) && echo 1 || echo 0)"
+        _kv code "$(update_code_kind)"; _kv bot "$(bot_version)"
+        _kv bot_latest "$(awk '{print $1; exit}' "$UPDATE_CACHE.bot" 2>/dev/null)"
+        _kv bot_available "$(update_bot_available || true)"; } | api_obj
+      info "Текущая: $VERSION, в канале: $v" ;;
+    install)
+      # Одна кнопка «Обновить»: awg2, затем бот и панель — по порядку. Бота и
+      # панель ставит уже новый awg2 (--update-code); он же перезапускает их
+      # в самом конце — задача идёт своей службой и перезапуск переживает
+      update_fetch || return 1
+      update_install "${1:-}" || return 1
+      # Служебные скрипты перегенерирует уже новая версия
+      v="$SCRIPT_PATH"; [[ -f "$v" ]] || v="$API_SELF"
+      "$v" api version >/dev/null 2>&1 || true
+      if ! "$v" --update-code "${1:-}"; then
+        err "awg2 обновлён до $UPDATE_NEW, а бот и панель — нет: повтори «Обновить»"
+        return 1
+      fi
+      { _kv version "$UPDATE_NEW"; _kv bot "$(bot_version)"; } | api_obj ;;
+    channel)
+      update_channel_set "${1:-}" || return 1
+      ok "Канал: $(update_channel_label)" ;;
+    changelog)
+      update_changelog_fetch || { err "Список изменений недоступен ($UPDATE_REPO)"; return 1; }
+      # В CHANGELOG канала версия новее, чем помнит кэш проверки (он живёт до
+      # часа), — спросить канал сейчас: иначе «Доступна» и кнопка показали бы
+      # прошлую версию, а обновление поставило бы новую
+      v=$(grep -m1 -oE '^## v[0-9]+\.[0-9]+\.[0-9]+' <<< "$UPDATE_CHANGELOG" | cut -c4-)
+      c=$(awk '{print $1; exit}' "$UPDATE_CACHE" 2>/dev/null)
+      [[ "$c" =~ ^v?[0-9]+\.[0-9]+ ]] || c="v0.0.0"
+      if [[ -n "$v" ]] && (( 10#$(ver_num "$v") > 10#$(ver_num "$c") )); then update_peek >/dev/null || true; fi
+      py changelog-json "$VERSION" "$(update_available || true)" <<< "$UPDATE_CHANGELOG" > "$API_DATA" ;;
+    *) _api_usage "update status|check|install [force]|channel stable|beta|changelog" ;;
+  esac
+}
+
+_api_bot() {
+  local a="${1:-}" line
+  shift || true
+  case "$a" in
+    status)
+      { _kv installed:b "$(_b bot_installed)"; _kv active:b "$(_b unit_active "$BOT_UNIT")"
+        _kv version "$(bot_version)"; _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
+    restart) unit_active "$BOT_UNIT" || { err "Бот не запущен"; return 1; }; bot_restart ;;
+    # Бот и панель — из канала (не из архива на диске), и при одной веб-панели тоже
+    update) [[ -n "$(update_code_kind)" ]] || { err "Ни бота, ни веб-панели нет"; return 1; }; update_code force ;;
+    proxy)
+      case "${1:-}" in
+        get) { _kv proxy "$(bot_proxy_mask "$(bot_proxy_get)")"; } | api_obj ;;
+        check)
+          line=$(bot_proxy_get)
+          [[ -n "$line" ]] || { info "Прокси не задан — бот ходит напрямую"; return 0; }
+          if bot_proxy_probe "$line"; then ok "Через прокси Telegram отвечает"
+          else err "Через прокси Telegram не отвечает"; return 1; fi ;;
+        candidates)
+          while IFS= read -r line; do
+            printf '%s\t%s\t%s\n' "${line%%|*}" "${line#*|}" "$([[ "$line" == *"НЕ отвечает" ]] && echo 0 || echo 1)"
+          done < <(_bot_proxy_candidates) | api_rows url label ok:b ;;
+        set)
+          [[ -n "${2:-}" ]] || { _api_usage "bot proxy set URL [force]"; return; }
+          bot_proxy_set "$2" "${3:-}" ;;
+        clear) bot_proxy_set "" ;;
+        *) _api_usage "bot proxy get|check|candidates|set URL [force]|clear" ;;
+      esac ;;
+    webapp)
+      case "${1:-}" in
+        get) { _kv port "$(webapp_port)"; _kv url "$(webapp_url || true)"; } | api_obj ;;
+        port) webapp_port_set "${2:-}" ;;
+        *) _api_usage "bot webapp get|port ПОРТ|off" ;;
+      esac ;;
+    uninstall) bot_uninstall quiet ;;
+    *) _api_usage "bot status|restart|update|proxy ...|webapp ...|uninstall" ;;
+  esac
+}
+
+# ── HTTPS-сертификат ──────────────────────────────────────
+_api_cert() {
+  local a="${1:-status}"
+  shift || true
+  case "$a" in
+    status)
+      { _kv installed:b "$(_b cert_installed)"; _kv kind "$(cert_get kind)"; _kv name "$(cert_get name)"
+        _kv source "$(cert_get source)"
+        _kv expires:n "$(cert_expires)"; _kv renew:b "$(_b unit_enabled "$CERT_TIMER")"
+        _kv port80 "$(cert_port80_holder)"; _kv port80_unit "$(cert_port80_unit)"
+        _kv found:n "$(cert_find | grep -c . || true)"; _kv ip "$(public_ip_cached)"; } | api_obj ;;
+    find) cert_find | api_rows name source cert key expires:n ;;
+    use)
+      [[ -n "${1:-}" ]] || { _api_usage "cert use ПУТЬ_СЕРТИФИКАТА (из cert find)"; return; }
+      cert_use "$1" && webapp_fw ;;
+    issue) cert_issue "$@" && webapp_fw ;;
+    remove) cert_remove ;;
+    *) _api_usage "cert status|find|use ПУТЬ|issue ip [pause]|issue domain ИМЯ [pause]|remove" ;;
+  esac
+}
+
+# ── Веб-панель ────────────────────────────────────────────
+# Пароль в ответе — только новый, сгенерированный здесь (install, password):
+# на сервере лежит лишь его хеш, прежний показать нельзя.
+_api_web_access() {
+  { _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv password "${WEB_PASS_SHOWN:-}"; } | api_obj
+}
+
+_api_web() {
+  local a="${1:-status}"
+  shift || true
+  case "$a" in
+    status)
+      { _kv installed:b "$(_b web_installed)"; _kv active:b "$(_b web_active)"
+        if web_installed; then
+          _kv url "$(web_url)"; _kv user "$(web_conf_get WEB_USER)"; _kv port:n "$(web_conf_get WEB_PORT)"
+          # Доступ: all | ip | vpn, список адресов и адрес панели изнутри VPN
+          _kv access "$(web_access_mode)"; web_access_allow | _kvl allow
+          _kv vpn_url "$(web_vpn_url 2>/dev/null)"; web_vpn_nets | _kvl vpn_nets
+        fi
+        _kv cert:b "$(_b cert_installed)"; _kv cert_name "$(cert_get name)"; _kv cert_expires:n "$(cert_expires)"
+      } | api_obj ;;
+    install)
+      web_installed && { err "Веб-панель уже установлена — новый пароль: web password"; return 1; }
+      web_install_auto && _api_web_access ;;
+    password) web_password_new && _api_web_access ;;
+    path) web_path_new && _api_web_access ;;
+    restart|start)
+      web_installed || { err "Веб-панель не установлена"; return 1; }
+      web_restart ;;
+    stop) web_stop ;;
+    access) web_access_set "$@" ;;
+    remove) web_installed || { err "Веб-панель не установлена"; return 1; }; web_remove quiet ;;
+    *) _api_usage "web status|install|password|path|restart|start|stop|access all|vpn|ip АДРЕС...|remove" ;;
+  esac
+}
+
+# ── Антисканер ────────────────────────────────────────────
+_api_antiscan_lists() {  # id<TAB>подпись<TAB>включён<TAB>записей
+  local id file label min n on f
+  while IFS=$'\t' read -r id file label min; do
+    f="$ANTISCAN_DIR/lists/$id.list" n=0 on=0
+    [[ -f "$f" ]] && n=$(( $(_antiscan_parse 4 < "$f" | wc -l) + $(_antiscan_parse 6 < "$f" | wc -l) ))
+    [[ " $(_antiscan_enabled_lists) " == *" $id "* ]] && on=1
+    printf '%s\t%s\t%s\t%s\n' "$id" "$label" "$on" "$n"
+  done < <(_antiscan_lists)
+}
+
+_api_antiscan() {
+  local a="${1:-status}" e on=0
+  shift || true
+  case "$a" in
+    status)
+      read -r -a e <<< "$(_antiscan_get ENTRIES)"
+      antiscan_on && on=1
+      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b antiscan_rules_ok || echo 0)"
+        _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
+        _kv updated:n "$(_antiscan_get UPDATED)"; _kv error "$(_antiscan_get ERROR)"
+        _kv dropped:n "$( (( on )) && antiscan_dropped || echo 0)"
+        _api_antiscan_lists | _kvr lists id name on:b entries:n
+        if (( on )); then antiscan_top 5 | _kvr top packets:n net org; else _kv top:j '[]'; fi
+        _antiscan_allow_rows | _kvl allow
+        _antiscan_ssh_peers | _kvl ssh || true
+      } | api_obj ;;
+    on) antiscan_enable ;;
+    off) antiscan_disable ;;
+    update) antiscan_update ;;
+    lists) antiscan_lists_set "$@" ;;
+    allow) antiscan_allow "$@" ;;
+    *) _api_usage "antiscan status|on|off|update|lists scan,skipa,gov|allow add|del АДРЕС" ;;
+  esac
+}
+
+# ── VK и Max мимо VPN ─────────────────────────────────────
+_api_vkblock() {
+  local a="${1:-status}" e on=0
+  shift || true
+  case "$a" in
+    status)
+      read -r -a e <<< "$(_vkblock_get ENTRIES)"
+      vkblock_on && on=1
+      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b vkblock_rules_ok || echo 0)"
+        _kv v4:n "${e[0]:-0}"; _kv v6:n "${e[1]:-0}"
+        _kv updated:n "$(_vkblock_get UPDATED)"; _kv error "$(_vkblock_get ERROR)"
+        _kv dropped:n "$( (( on )) && vkblock_dropped || echo 0)"
+      } | api_obj ;;
+    on) vkblock_enable ;;
+    off) vkblock_disable ;;
+    update) vkblock_update ;;
+    *) _api_usage "vkblock status|on|off|update" ;;
+  esac
+}
+
+# ── РФ мимо VPN ───────────────────────────────────────────
+_api_rublock() {
+  local a="${1:-status}" on=0
+  shift || true
+  case "$a" in
+    status)
+      rublock_on && on=1
+      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b rublock_rules_ok || echo 0)"
+        _kv nets:n "$(_rublock_get ENTRIES)"
+        _kv updated:n "$(_rublock_get UPDATED)"; _kv src "$(_rublock_get SRC)"; _kv error "$(_rublock_get ERROR)"
+        _kv blocked:n "$( (( on )) && rublock_blocked || echo 0)"
+        _kv rudirect:b "$(_b rudirect_on)"
+        _kv home:b "$(_b test "$(server_country)" = RU)"
+      } | api_obj ;;
+    on) rublock_enable ;;
+    off) rublock_disable ;;
+    update) rublock_update ;;
+    *) _api_usage "rublock status|on|off|update" ;;
+  esac
+}
+
+# ── Почта: порт 25 ────────────────────────────────────────
+_api_smtpblock() {
+  local a="${1:-status}" on=0
+  shift || true
+  case "$a" in
+    status)
+      smtpblock_on && on=1
+      { _kv enabled:b "$on"; _kv active:b "$( (( on )) && _b smtpblock_rules_ok || echo 0)"
+        _kv dropped:n "$( (( on )) && smtpblock_dropped || echo 0)"
+      } | api_obj ;;
+    on) smtpblock_enable ;;
+    off) smtpblock_disable ;;
+    *) _api_usage "smtpblock status|on|off" ;;
+  esac
+}
+
+# ── Перенос из Amnezia (Docker) ───────────────────────────
+# Страна сервера (флаг в шапке панели): вручную или снова по геосервисам;
+# refresh — спросить геосервисы сейчас, не дожидаясь суток
+_api_country() {
+  local a="${1:-}"
+  case "$a" in
+    set) [[ -n "${2:-}" ]] || { _api_usage "country set КОД|auto"; return; }
+         country_set "$2" ;;
+    refresh) country_refresh
+             { _kv country "$(server_country)"; _kv country_auto "$(country_auto)"; _kv votes "$(country_votes)"; } | api_obj
+             info "По геосервисам: $(country_auto || true) ($(country_votes || true))" ;;
+    *) _api_usage "country set КОД|auto | refresh" ;;
+  esac
+}
+
+_api_amnezia() {
+  local a="${1:-status}" c running=0
+  case "$a" in
+    status)
+      c=$(amnezia_container) || c=""
+      [[ -n "$c" ]] && amnezia_running "$c" && running=1
+      { _kv container "$c"; _kv running:b "$running"; _kv migrated:b "$(_b amnezia_migrated)"
+        _kv server:b "$(_b server_exists)"; } | api_obj ;;
+    scan) amnezia_scan_json > "$API_DATA" ;;
+    migrate) amnezia_migrate ;;
+    revert) amnezia_revert ;;
+    remove) amnezia_remove ;;
+    *) _api_usage "amnezia status|scan|migrate|revert|remove" ;;
+  esac
+}
+
+_api_uninstall() {
+  local o
+  for o in "$@"; do [[ "$o" =~ ^(bot|wgobf|web|self)$ ]] || { _api_usage "uninstall [bot] [wgobf] [web] [self]"; return; }; done
+  uninstall_all "$@"
+}
+
+# ── Журналы ───────────────────────────────────────────────
+_api_log() {
+  local name="${1:-}" n="${2:-60}" file="" unit="" u units=()
+  [[ "$n" =~ ^[0-9]+$ ]] && (( n >= 1 && n <= 500 )) || n=60
+  case "$name" in
+    manager) file="$LOG_FILE" ;;         install) file="$INSTALL_LOG" ;;
+    module) file="$MOD_LOG" ;;           expire) file="$EXPIRE_LOG" ;;
+    cascade) file="$CASCADE_LOG" ;;      warp-health) file="$WARP_HEALTH_LOG" ;;
+    dns-health) file="$DNS_HEALTH_LOG" ;; usque) file="$USQUE_LOG" ;;
+    awg) unit="awg-quick@$AWG_IF" ;;     warp) unit=awg-warp.service ;;
+    xray) unit="$XRAY_UNIT $XRAY_ROUTING_UNIT" ;; xray-routing) unit="$XRAY_ROUTING_UNIT" ;;
+    tun2socks) unit="$T2S_UNIT" ;;       exits) unit="$EXITS_UNIT" ;;
+    dns) unit="$DNS_UNIT" ;;
+    # Обфускатор — основной и службы профилей одним журналом
+    wgobf) unit="$WGOBF_UNIT"; for u in $(wgobf_presets); do unit+=" $(_wgobf_preset_unit "$u")"; done ;;
+    bot) unit="$BOT_UNIT" ;;             web) file="$WEB_LOG" ;;
+    antiscan) file="$ANTISCAN_LOG" ;;   vkblock) file="$VKBLOCK_LOG" ;;
+    rublock) file="$RUBLOCK_LOG" ;;
+    rudirect) file="$RUDIRECT_LOG" ;;   tunfail) file="$TUNFAIL_LOG" ;;
+    *) _api_usage "log manager|install|module|expire|cascade|warp-health|dns-health|usque|awg|warp|xray|xray-routing|tun2socks|exits|dns|wgobf|bot|web|antiscan|vkblock|rublock|rudirect|tunfail [строк]"; return ;;
+  esac
+  if [[ -n "$file" ]]; then
+    [[ -f "$file" ]] || { info "Журнала $file нет"; return 0; }
+    tail -n "$n" "$file"
+  else
+    # Несколько служб (Xray и его маршруты) — одним журналом, по времени
+    for u in $unit; do units+=(-u "$u"); done
+    journalctl "${units[@]}" -n "$n" --no-pager 2>/dev/null || { info "Журнал $unit недоступен"; return 0; }
+  fi
+}
+
+# ── Фоновые задачи ────────────────────────────────────────
+_api_job_unit() { echo "awg2-job-$1"; }
+
+_api_job_start() {
+  local id dir unit envs=()
+  (( $# )) || { _api_usage "job start КОМАНДА [аргументы]"; return; }
+  [[ "$1" == job ]] && { err "Задача не запускает задачи"; return 2; }
+  mkdir -p "$API_JOBS" && chmod 700 "$API_JOBS"
+  # Старые завершённые задачи — через 3 дня
+  find "$API_JOBS" -mindepth 1 -maxdepth 1 -type d -mtime +3 -exec rm -rf {} + 2>/dev/null || true
+  id="$(date +%Y%m%d-%H%M%S)-$(printf '%04x' $((RANDOM % 65536)))"
+  dir="$API_JOBS/$id"
+  mkdir -m 700 "$dir" || return 1
+  printf '%s\0' "$@" > "$dir/cmd"
+  if _api_wants_stdin "$@"; then _api_stdin; cp "$API_IN" "$dir/stdin"; fi
+  : > "$dir/log"
+  unit=$(_api_job_unit "$id")
+  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"
+    _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | py json-kv > "$dir/meta.json"
+  [[ -n "${AWG2_UPDATE_CHANNEL:-}" ]] && envs+=("--setenv=AWG2_UPDATE_CHANNEL=$AWG2_UPDATE_CHANNEL")
+  if command -v systemd-run &>/dev/null \
+     && systemd-run --unit="$unit" --collect --quiet --description="awg2: $*" ${envs[@]+"${envs[@]}"} \
+          "$API_SELF" api job run "$id" &>/dev/null; then
+    :
+  else
+    # Без systemd (контейнер) — отдельной сессией, чтобы пережить вызвавшего
+    setsid "$API_SELF" api job run "$id" </dev/null &>/dev/null 8>&- &
+    echo "$!" > "$dir/pid"
+  fi
+  { _kv id "$id"; _kv unit "$unit"; _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | api_obj
+  ok "Задача $id: $*"
+}
+
+# Задачи, которые можно прервать без вреда: поиск и диагностика ничего не
+# меняют, пока ищут (найденное применяется одним коротким шагом в конце).
+# Установку, обновление, сборку модуля посреди работы не рвём.
+_api_job_cancellable() {
+  case "${1:-} ${2:-}" in
+    "warp endpoint"|"warp obfs"|"diag domains"|"diag sniff"|"xray diag") return 0 ;;
+  esac
+  return 1
+}
+
+# Отменить задачу: весь её процесс с детьми (warpscout, tcpdump) — юнит
+# systemd или группа процессов setsid. Итог — «Отменено», если она не
+# успела закончиться сама.
+_api_job_stop() {
+  local id="$1" dir="$API_JOBS/$1" args=() pid i
+  [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$dir" ]] || { err "Задачи ${id:-?} нет"; return 1; }
+  [[ -f "$dir/result.json" ]] || ! _api_job_active "$id" || {
+    mapfile -d '' -t args < "$dir/cmd" 2>/dev/null
+    _api_job_cancellable ${args[@]+"${args[@]}"} || { err "Эту задачу не прервать без вреда — дождись конца"; return 1; }
+    if [[ -f "$dir/pid" ]]; then
+      pid=$(cat "$dir/pid")
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    else
+      systemctl stop "$(_api_job_unit "$id")" 2>/dev/null
+    fi
+    for i in 1 2 3 4 5 6 7 8 9 10; do _api_job_active "$id" || break; sleep 0.5; done
+    _api_job_active "$id" && [[ -f "$dir/pid" ]] && kill -KILL -- "-$pid" 2>/dev/null
+    if [[ ! -f "$dir/result.json" ]]; then
+      echo "  ▲ Отменено" >> "$dir/log"
+      printf '%s\n' '{"ok": false, "rc": 130, "data": null, "log": "", "error": "Отменено"}' | write_file "$dir/result.json" 600
+    fi
+    ok "Задача $id отменена"
+    return 0
+  }
+  info "Задача $id уже закончилась"
+}
+
+_api_job_active() {  # id → 0, если задача ещё выполняется
+  local pid
+  if [[ -f "$API_JOBS/$1/pid" ]]; then
+    # Не просто kill -0: после перезагрузки PID может достаться чужому процессу,
+    # и задача числилась бы «идёт» вечно.
+    pid=$(cat "$API_JOBS/$1/pid")
+    [[ "$pid" =~ ^[0-9]+$ ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q "api job run $1"
+  else
+    unit_active "$(_api_job_unit "$1")"
+  fi
+}
+
+_api_job() {
+  local a="${1:-}" id="${2:-}" active=() d
+  case "$a" in
+    start) shift; _api_job_start "$@" ;;
+    status)
+      [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$API_JOBS/$id" ]] || { err "Задачи ${id:-?} нет"; return 1; }
+      py api-job-status "$API_JOBS/$id" "${3:-0}" "$(_b _api_job_active "$id")" > "$API_DATA" ;;
+    list)
+      for d in "$API_JOBS"/*/; do
+        d="${d%/}"; d="${d##*/}"
+        [[ -d "$API_JOBS/$d" ]] || continue
+        [[ -f "$API_JOBS/$d/result.json" ]] || ! _api_job_active "$d" || active+=("$d")
+      done
+      py api-jobs "$API_JOBS" ${active[@]+"${active[@]}"} > "$API_DATA" ;;
+    stop) _api_job_stop "$id" ;;
+    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list|stop ID" ;;
+  esac
+}
+
+# ── Пакет ─────────────────────────────────────────────────
+# Несколько читающих команд за один запуск: awg2 api batch КОМАНДА -- КОМАНДА...
+# Запуск awg2 (разбор скрипта, обслуживание, Python для ответа) дороже самих
+# сводок: на одноядерном VPS обзор из 8 отдельных вызовов ждал 4,6 с, из них
+# 3,4 с — запуски. В пакете это раз на всех; команды идут параллельно, каждая
+# в своей копии процесса — со своими данными, журналом и временными файлами.
+# data — список ответов в том же виде, что у отдельных вызовов.
+# Команды пакета — подряд в BATCH_ARGS, k-я — с BATCH_OFF[k], BATCH_LEN[k] слов
+BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+_api_batch_cmds() {
+  local a i=0 start=0
+  BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+  for a in "$@" --; do
+    if [[ "$a" == -- ]]; then
+      (( i > start )) && { BATCH_OFF+=("$start"); BATCH_LEN+=("$(( i - start ))"); }
+      start=$i
+    else
+      BATCH_ARGS+=("$a"); i=$(( i + 1 ))
+    fi
+  done
+}
+
+_api_batch_readonly() {  # пакет — без очереди, только если в нём одно чтение
+  local k args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || return 0     # пустой — подсказка сразу, очередь не нужна
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    [[ "${args[0]}" == batch ]] && return 1
+    _api_readonly "${args[@]}" || return 1
+  done
+}
+
+_api_batch() {
+  local dir k n rc triples=() args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
+  _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
+  mktmp dir -d || return 1
+  # Службы и метки конфига — один раз на все команды пакета; сводка и server
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статусы
+  # Xray и WARP — и список клиентов
+  local need=(markers) all=" ${BATCH_ARGS[*]} "
+  [[ "$all" == *" status "* || "$all" == *" tunnels status "* || "$all" == *" exits status "* || "$all" == *" warp status "* ]] \
+    && need+=(units)
+  [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
+  [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
+  [[ "$all" == *" wgobf "* ]] && need+=(wgobf)
+  _api_ro_prefetch "${need[@]}"
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    (
+      _TMP_PATHS=(); trap _cleanup_tmp EXIT       # свои временные файлы — свои, общие не трогать
+      API_DATA="$dir/$k.data"; : > "$API_DATA"
+      exec >"$dir/$k.log" 2>&1
+      api_dispatch "${args[@]}"
+      echo "$?" > "$dir/$k.rc"
+    ) &
+  done
+  wait
+  for (( n = 0; n < ${#BATCH_OFF[@]}; n++ )); do
+    rc=1; read -r rc 2>/dev/null < "$dir/$n.rc"
+    triples+=("${rc:-1}" "$dir/$n.data" "$dir/$n.log")
+  done
+  # Список ответов собирает тот же Python, что и весь ответ (api-envelope)
+  _api_defer batch-env "${triples[@]}" < /dev/null
+}
+
+# ── Где время у команды ───────────────────────────────────
+# awg2 api profile КОМАНДА... — та же читающая команда под трассировкой bash;
+# data: всё время, функции по времени (вместе с вложенными) и самые долгие
+# шаги — только имя программы и функция, без аргументов (там бывают адреса и
+# имена). Трассировка сама замедляет в 1,5–2 раза: важен порядок, не цифры
+_api_profile() {
+  local tr out rc t0
+  (( $# )) || { _api_usage "profile КОМАНДА [аргументы]"; return; }
+  [[ "$1" == profile || "$1" == batch ]] && { err "profile — одна команда"; return 2; }
+  _api_readonly "$@" || { err "profile — только читающие команды"; return 2; }
+  mktmp tr || return 1
+  mktmp out || return 1
+  t0=$EPOCHREALTIME
+  (
+    _TMP_PATHS=(); trap _cleanup_tmp EXIT
+    API_DATA="$out"
+    exec 9>"$tr" >/dev/null 2>&1
+    BASH_XTRACEFD=9
+    PS4='+${EPOCHREALTIME} ${FUNCNAME[*]}|'
+    set -x
+    api_dispatch "$@"
+  )
+  rc=$?
+  py trace-profile "$tr" "$t0" "$EPOCHREALTIME" "$rc" > "$API_DATA"
+}
+
+# ── Диспетчер ─────────────────────────────────────────────
+# Команды только для чтения идут мимо очереди: сводка не должна ждать,
+# пока задача собирает модуль.
+_api_readonly() {
+  local a="${1:-}" b="${2:-}" c="${3:-}"
+  [[ "$a" == batch ]] && { _api_batch_readonly "${@:2}"; return; }
+  [[ "$a" == profile ]] && { [[ "$b" != profile && "$b" != batch ]] && _api_readonly "${@:2}"; return; }
+  # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
+  case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
+  # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
+  # конце или слово с пробелом внутри («allow add X info») чтением не станут.
+  # Пишущие подкоманды «читающих» разделов (bot proxy set, bot webapp port,
+  # server params set — правят общие файлы) сюда не попадают — в очередь.
+  [[ "$a $b" != *[[:space:]]*[[:space:]]* ]] || return 1
+  case "$a $b $c" in
+    "server params "|"server params check"|"bot proxy get"|"bot proxy check"|"bot proxy candidates"|"bot webapp get"|\
+    "tunnels fail "|"tunnels fail list"|"backup key "|"backup key status"|"xray sub "|"xray sub status"|\
+    "xray observatory "|"xray observatory get") return 0 ;;
+  esac
+  case "$a $b" in
+    "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
+    "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
+    "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
+    "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
+    "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
+    "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
+  esac
+  return 1
+}
+
+# Блокировку не взять (нет каталога, файла или ждали дольше wait) — отказ:
+# без неё две меняющие команды пошли бы одновременно
+_api_lock() {
+  local wait="${API_LOCK_WAIT:-20}" holder
+  mkdir -p "$STATE_DIR" || { err "Не удалось создать каталог блокировки API"; return 73; }
+  exec 8>>"$API_LOCK" || { err "Не удалось открыть файл блокировки API"; return 73; }
+  # Занято — сказать, чего ждём: задача иначе молча стоит на «запускаю…»,
+  # пока не закончится прошлая (поиск WARP идёт минуты)
+  if ! flock -n 8; then
+    holder=$(cat "$API_LOCK.info" 2>/dev/null)
+    (( wait > 5 )) && info "Жду, пока закончится другая операция${holder:+: $holder}..."
+  fi
+  if ! flock -w "$wait" 8; then
+    exec 8>&-
+    holder=$(cat "$API_LOCK.info" 2>/dev/null)
+    err "Идёт другая операция${holder:+ ($holder)} — повтори, когда она закончится"
+    return 75
+  fi
+  printf '%s\n' "$*" > "$API_LOCK.info" 2>/dev/null || true
+}
+
+api_dispatch() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    version) { _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"; _kv channel "$UPDATE_CHANNEL"
+               _kv update "$(update_available || true)"; } | api_obj ;;
+    status) _api_status ;;
+    server) _api_server "$@" ;;
+    module) _api_module "$@" ;;
+    clients) _api_clients "$@" ;;
+    client) _api_client "$@" ;;
+    mimicry) _api_mimicry ;;
+    traffic) _api_traffic "$@" ;;
+    diag) _api_diag "$@" ;;
+    backup) _api_backup "$@" ;;
+    tunnels) _api_tunnels "$@" ;;
+    warp) _api_warp "$@" ;;
+    xray) _api_xray "$@" ;;
+    t2s) _api_t2s "$@" ;;
+    exits) _api_exits "$@" ;;
+    cascade) _api_cascade "$@" ;;
+    entry) _api_entry "$@" ;;
+    rudirect) _api_rudirect "$@" ;;
+    dns) _api_dns "$@" ;;
+    wgobf) _api_wgobf "$@" ;;
+    update) _api_update "$@" ;;
+    bot) _api_bot "$@" ;;
+    cert) _api_cert "$@" ;;
+    web) _api_web "$@" ;;
+    antiscan) _api_antiscan "$@" ;;
+    vkblock) _api_vkblock "$@" ;;
+    rublock) _api_rublock "$@" ;;
+    smtpblock) _api_smtpblock "$@" ;;
+    amnezia) _api_amnezia "$@" ;;
+    country) _api_country "$@" ;;
+    uninstall) _api_uninstall "$@" ;;
+    log) _api_log "$@" ;;
+    job) _api_job "$@" ;;
+    batch) _api_batch "$@" ;;
+    profile) _api_profile "$@" ;;
+    help)
+      echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
+      echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
+      echo "Подсказка по разделу: awg2 api РАЗДЕЛ" ;;
+    *) err "Неизвестная команда: $cmd — awg2 api help"; return 2 ;;
+  esac
+}
+
+# Подготовка задачи: команда, stdin и журнал — из её каталога.
+_api_job_prepare() {
+  local dir="$API_JOBS/${1:-}"
+  [[ "${1:-}" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -f "$dir/cmd" ]] || return 1
+  mapfile -d '' -t API_ARGS < "$dir/cmd"
+  # stdin задачи (там бывает пароль бэкапа) — один раз: прочитан и удалён
+  [[ -f "$dir/stdin" ]] && cp "$dir/stdin" "$API_IN" && rm -f "$dir/stdin"
+  API_STDIN_READ=1
+  API_LOG="$dir/log"
+  API_RESULT="$dir/result.json"
+  API_LOCK_WAIT=3600
+}
+
+api_main() {
+  local rc=0 envelope
+  AUTO_MODE=1 API_MODE=1
+  API_SELF=$(readlink -f "$0")
+  API_JOBS="$STATE_DIR/jobs" API_LOCK="$STATE_DIR/api.lock"
+  if ! command -v python3 &>/dev/null; then
+    echo '{"ok": false, "rc": 1, "data": null, "log": "", "error": "нет python3"}'
+    return 1
+  fi
+  mktmp API_DATA && mktmp API_IN || { echo '{"ok": false, "rc": 1, "data": null, "log": "", "error": "mktemp"}'; return 1; }
+  if [[ "${1:-}" == job && "${2:-}" == run ]]; then
+    _api_job_prepare "${3:-}" || { echo '{"ok": false, "rc": 2, "data": null, "log": "", "error": "нет такой задачи"}'; return 2; }
+  else
+    mktmp API_LOG || return 1
+    API_ARGS=("$@")
+  fi
+
+  # 3 — настоящий stdout для ответа, 4 — настоящий stdin для _api_stdin
+  exec 3>&1 4<&0 >>"$API_LOG" 2>&1 </dev/null
+  update_channel_init
+  if [[ "${API_ARGS[0]:-} ${API_ARGS[1]:-}" =~ ^job\ (status|list|stop)$ ]]; then
+    # Опрос задачи — раз в полторы секунды, пока она идёт: без обслуживания
+    # (служебные скрипты, сторожа). Иначе сразу после обновления awg2 каждый
+    # опрос перегенерировал бы скрипты, и шкала стояла бы до самого конца
+    api_dispatch "${API_ARGS[@]}" || rc=$?
+  elif ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
+    err "Не удалось поставить базовые пакеты (curl, iptables, iproute2)"; rc=1
+  else
+    helpers_refresh || true
+    expire_watchdog || true
+    antiscan_watchdog || true
+    vkblock_watchdog || true
+    rublock_watchdog || true
+    smtpblock_watchdog || true
+    kfix_watchdog || true
+    xray_sub_watchdog || true
+    rudirect_watchdog || true
+    tunfail_watchdog || true
+    if _api_readonly "${API_ARGS[@]}"; then
+      API_RO=1
+      api_dispatch "${API_ARGS[@]}" || rc=$?
+    else
+      _api_lock "${API_ARGS[*]}" || rc=$?
+      (( rc )) || { api_dispatch "${API_ARGS[@]}" || rc=$?; }
+      log_info "api: ${API_ARGS[*]} → $rc"
+    fi
+  fi
+  exec 1>&3 3>&- 4<&-
+
+  envelope=$(py api-envelope "$rc" "$API_DATA" "$API_LOG")
+  if [[ -n "$API_RESULT" ]]; then
+    printf '%s\n' "$envelope" | write_file "$API_RESULT" 600
+  else
+    printf '%s\n' "$envelope"
+  fi
+  return "$rc"
+}
+
+# ═════ cli ═════
+# Точка входа: аргументы командной строки (их вызывают бот и таймеры) и меню.
+
+usage() {
+  cat <<EOF
+awg2 $VERSION — AmneziaWG 2.0 / 3.1 для Ubuntu 24.04+ и Debian 12+
+
+  awg2                          меню
+  awg2 --auto                   установка сервера без вопросов (AWG_PROFILE, AWG_PROTO, AWG_PORT)
+  awg2 --add-client ИМЯ         добавить клиента
+  awg2 --tunnel Т up|down|restart
+                                Т: warp | xray | tun2socks | exits | dns
+  awg2 --xray-balancer С        С: random | roundRobin | leastPing | leastLoad | off
+  awg2 --xray-observatory …     url URL | interval 10s|15s|30s|1m|2m | concurrency on|off
+  awg2 --xray-ru-update         обновить РФ-базы Xray
+  awg2 --wgobf add ИМЯ [ПРОФИЛЬ] | del|bundle ИМЯ | rotate-key [ПРОФИЛЬ] | restart
+  awg2 --wgobf preset add|set ИМЯ [masking=] [obfb=] [dummy=] [idle=] | preset del|default ИМЯ
+  awg2 --wgobf assign КЛИЕНТ ПРОФИЛЬ | ipv6 on|off
+  awg2 --status                 сводка состояния
+  awg2 api КОМАНДА              JSON-интерфейс для Telegram-бота (awg2 api help)
+  awg2 --version
+
+Переменные: AUTOINSTALL=1 — то же, что --auto; AWG2_UPDATE_CHANNEL=beta — разовый запуск на бета-канале.
+EOF
+}
+
+# Команды, без которых не работает ни один раздел.
+base_deps() {
+  need_cmds python3:python3 curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null \
+    || { err "Не удалось поставить базовые пакеты (python3, curl, iptables, iproute2)"; exit 1; }
+}
+
+tunnel_cli() {  # туннель действие
+  local t="$1" a="$2" up down
+  [[ "$a" =~ ^(up|down|restart)$ ]] || { err "Действие: up | down | restart"; return 1; }
+  case "$t" in
+    warp) up=warp_up; down=warp_down ;;
+    xray) up=xray_up; down=xray_down ;;
+    tun2socks) up=t2s_up; down=t2s_down ;;
+    exits) up=exits_up; down=exits_down ;;
+    dns) [[ "$a" == down ]] && { err "DNS: только up | restart"; return 1; }
+         dns_restart; return ;;
+    *) err "Туннель: warp | xray | tun2socks | exits | dns"; return 1 ;;
+  esac
+  case "$a" in
+    up) "$up" ;;
+    down) "$down" ;;
+    restart) "$down" quiet; "$up" ;;
+  esac
+}
+
+_on_interrupt() {  # INT|TERM
+  _cleanup_tmp
+  echo ""
+  warn "Прервано"
+  _die_by_signal "$1"
+}
+
+main() {
+  local post=""
+  case "${1:-}" in
+    -h|--help) usage; exit 0 ;;
+    -v|--version) echo "awg2 $VERSION_SHOW"; exit 0 ;;
+  esac
+  (( EUID == 0 )) || { echo "awg2: нужен root — sudo awg2" >&2; exit 1; }
+  log_init
+  trap _cleanup_tmp EXIT
+  trap '_on_interrupt INT' INT
+  trap '_on_interrupt TERM' TERM
+  # Машинный интерфейс бота: весь вывод — внутри одного JSON-ответа
+  [[ "${1:-}" == api ]] && { shift; api_main "$@"; exit; }
+  update_channel_init
+  base_deps
+  helpers_refresh || true
+  expire_watchdog || true
+
+  case "${1:-}" in
+    --status) do_status; exit 0 ;;
+    --post-update) post="${2:-?}" ;;
+    # Вторая половина «Обновить» из бота и панели: бот и панель — уже новым awg2
+    --update-code) AUTO=1; update_code "${2:-}" && exit 0 || exit 1 ;;
+    --interactive) ;;
+    --auto|-auto) AUTO=1; do_autoinstall; exit ;;
+    --add-client)
+      [[ -n "${2:-}" ]] || { err "Использование: awg2 --add-client ИМЯ"; exit 1; }
+      AUTO=1
+      client_create "$2" && exit 0 || exit 1 ;;
+    --tunnel) AUTO=1; tunnel_cli "${2:-}" "${3:-}" && exit 0 || exit 1 ;;
+    --xray-balancer)
+      [[ -n "${2:-}" ]] || { err "Использование: awg2 --xray-balancer random|roundRobin|leastPing|leastLoad|off"; exit 1; }
+      AUTO=1
+      xray_installed || { err "Xray не установлен"; exit 1; }
+      xray_balancer "$2" && exit 0 || exit 1 ;;
+    --xray-observatory)
+      [[ -n "${2:-}" && -n "${3:-}" ]] \
+        || { err "Использование: awg2 --xray-observatory url|interval|concurrency ЗНАЧЕНИЕ"; exit 1; }
+      AUTO=1
+      xray_observatory "$2" "$3" && exit 0 || exit 1 ;;
+    --xray-ru-update)
+      xray_ru_on || { info "РФ-правила Xray выключены — обновлять нечего"; exit 0; }
+      xray_ru_update || exit 1
+      info "Новые базы подхватятся при перезапуске туннеля Xray"
+      exit 0 ;;
+    --wgobf) AUTO=1; wgobf_cli "${@:2}" && exit 0 || exit 1 ;;
+    "") [[ "${AUTOINSTALL:-}" == 1 ]] && { AUTO=1; do_autoinstall; exit; } ;;
+    *) err "Неизвестный аргумент: $1"; info "awg2 --help — список аргументов"; exit 1 ;;
+  esac
+
+  log_info "=== AWG Toolza $VERSION_SHOW ==="
+  # Перезапуск после «Обновить» в меню: awg2 уже новый — теперь бот и панель
+  [[ -n "$post" ]] && { AUTO=1 update_code || warn "Бот и панель не обновились — повтори «Обновить»"; }
+  [[ -z "$post" ]] && { self_install_offer || true; }
+  update_check_async || true
+  upstream_refresh_async || true
+  client_files_sync_suffix || true
+  main_menu "$post"
+}
+
 # ═════ встроенный Python ═════
 # CPS_GENERATOR_BEGIN v2 — генератор I1-I5 (порт payloadGen). Бот вырезает
-# этот блок из установленного awg: якоря не переименовывать.
+# этот блок из установленного awg2: якоря не переименовывать.
 _CPS_GENERATOR='
 import sys, os, struct, secrets, signal, time
 
@@ -21042,7 +21408,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=f81edb32cf955493
+_PY_HELPER_SUM=8c3460877fda6bc2
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -21054,12 +21420,14 @@ IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 import base64
 import difflib
 import importlib
+import io
 import json
 import os
 import re
 import struct
 import sys
 import time
+import unicodedata
 import urllib.parse
 
 
@@ -22448,6 +22816,104 @@ def cmd_exit_conf_fix(path):
     write_atomic(path, "\n".join(out))
 
 
+# Параметры AmneziaWG в профиле WARP: Cloudflare их не знает, но мусорные
+# пакеты и первый пакет I1 перед рукопожатием проводят его мимо DPI.
+WARP_AWG_KEYS = ["Jc", "Jmin", "Jmax", "S1", "S2", "S3", "S4", "H1", "H2", "H3", "H4", "I1", "I2", "I3", "I4", "I5"]
+_WARP_NUM = re.compile(r"^\d{1,10}(-\d{1,10})?$")
+
+
+def _ini_pairs(text):
+    """(секция в нижнем регистре, ключ, значение) — строки «Ключ = значение»."""
+    sec = ""
+    for line in text.replace("\r", "").split("\n"):
+        t = line.strip()
+        if t.startswith("["):
+            sec = t.lower()
+            continue
+        k, sep, v = t.partition("=")
+        if sep:
+            yield sec, k.strip(), v.strip()
+
+
+def cmd_warp_merge(dst, src):
+    """Узел и обфускация из конфига warpscout (-conf) — в профиль WARP: Endpoint
+    в [Peer] и параметры AmneziaWG в [Interface]. Ключи и адрес профиля — свои:
+    у сканера своя учётная запись. Параметры, которых в найденном нет (I2…I5),
+    остаются. I1 — произвольная строка («<b 0x…>»), её не трогает ни sed, ни shell."""
+    found, ep = {}, ""
+    for sec, k, v in _ini_pairs(read(src)):
+        if sec == "[interface]" and k in WARP_AWG_KEYS and v:
+            if k[0] in "JSH" and not _WARP_NUM.match(v):
+                die(f"{k} = {v}: не число")
+            if "\n" in v or len(v) > 4096:
+                die(f"{k}: слишком длинное значение")
+            found[k] = v
+        elif sec == "[peer]" and k == "Endpoint":
+            ep = v
+    if not re.fullmatch(r"[A-Za-z0-9.-]{1,253}:\d{1,5}|\[[0-9A-Fa-f:]+\]:\d{1,5}", ep):
+        die("в найденном конфиге нет Endpoint")
+    out, sec, done = [], "", False
+
+    def put_params():
+        while out and not out[-1].strip():
+            out.pop()
+        out.extend(f"{k} = {found[k]}" for k in WARP_AWG_KEYS if k in found)
+        out.append("")
+
+    for line in read(dst).replace("\r", "").split("\n"):
+        t = line.strip()
+        if t.startswith("["):
+            if sec == "[interface]" and not done:
+                put_params()
+                done = True
+            sec = t.lower()
+            out.append(line)
+            continue
+        k = t.partition("=")[0].strip()
+        if sec == "[interface]" and k in found:
+            continue
+        if sec == "[peer]" and k == "Endpoint":
+            out.append(f"Endpoint = {ep}")
+            continue
+        out.append(line)
+    if sec == "[interface]" and not done:
+        put_params()
+        done = True
+    if not done:
+        die("в профиле нет секции [Interface]")
+    write_atomic(dst, "\n".join(out).rstrip("\n") + "\n")
+
+
+def cmd_ws_junk(text_file):
+    """Строка «warpscout scan -proto awg -jc N -jmin N -jmax N [-i1 "…"|-i1 none]»
+    из вывода find-junk → по строке «-jc» «N» … (готовые аргументы скана)."""
+    import shlex
+    cmd = ""
+    for line in read(text_file).replace("\r", "").split("\n"):
+        if re.search(r"\bscan\b.*-jc\s+\d", line):
+            cmd = line.strip()
+    if not cmd:
+        die("find-junk не нашёл набор")
+    try:
+        argv = shlex.split(cmd)
+    except ValueError as e:
+        die(f"команда find-junk не разобрана: {e}")
+    args, i = [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("-jc", "-jmin", "-jmax") and i + 1 < len(argv) and _WARP_NUM.match(argv[i + 1]):
+            args += [a, argv[i + 1]]
+            i += 2
+        elif a == "-i1" and i + 1 < len(argv) and "\n" not in argv[i + 1]:
+            args += [a, argv[i + 1]]
+            i += 2
+        else:
+            i += 1
+    if "-jc" not in args:
+        die("в команде find-junk нет -jc")
+    print("\n".join(args))
+
+
 # Хуки awg-quick/wg-quick (PreUp/PostUp/PreDown/PostDown) выполняются через
 # eval от root. Конфиг сервера из бэкапа мог прийти чужой — пропускаем только
 # команды, какие пишет сама Тулза и её прежние версии: iptables/ip6tables,
@@ -22870,20 +23336,56 @@ def cmd_xray_tags(path):
         print(t)
 
 
-def cmd_xray_outs(path, names=""):
+def _xray_out_rows(conf, names=""):
     """Выходы для карточек панели: тег, протокол, защита, транспорт, адрес, порт,
-    имя (у выходов подписки — из неё) (TSV)."""
+    имя (у выходов подписки — из неё) — строки TSV."""
     clean = lambda v: str(v).replace("\t", " ").replace("\n", " ")  # noqa: E731
     known = _sub_names(names) if names else {}
-    for o in jload(path).get("outbounds", []):
+    rows = []
+    for o in conf.get("outbounds", []):
         if not o.get("tag") or o.get("protocol") in SKIP_PROTO:
             continue
         st, sets = o.get("streamSettings") or {}, o.get("settings") or {}
         srv = (sets.get("vnext") or sets.get("servers") or [sets])[0] or {}
         port = srv.get("port") or 0
-        print("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
-                                          st.get("network") or "tcp", srv.get("address", ""),
-                                          port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+        rows.append("\t".join(clean(v) for v in (o["tag"], o.get("protocol", ""), st.get("security") or "none",
+                                                st.get("network") or "tcp", srv.get("address", ""),
+                                                port if isinstance(port, int) else 0, known.get(o["tag"], ""))))
+    return rows
+
+
+def cmd_xray_outs(path, names=""):
+    """Выходы для карточек панели (TSV, см. _xray_out_rows)."""
+    for row in _xray_out_rows(jload(path), names):
+        print(row)
+
+
+def cmd_xray_facts(path, names=""):
+    """Сводка конфига Xray одним запуском — для статуса (API и меню), который
+    звал на это по Python на каждый пункт: строки «ключ<TAB>значение»:
+    bal — балансировщик, main — выход по умолчанию, obs — observatory (JSON),
+    line — он же одной строкой, tag — выход (по строке на каждый), out —
+    карточка выхода (TSV). Пункт, который не прочитался, пропущен: оболочка
+    подставит то же, что при сбое отдельной команды."""
+    try:
+        conf = jload(path)
+    except (OSError, ValueError):
+        sys.exit(1)
+    one = lambda v: str(v).replace("\n", " ")  # noqa: E731
+    out = []
+    for key, fn in (("bal", lambda: _xray_balancer(conf)), ("main", lambda: _xray_main(conf)),
+                    ("obs", lambda: json.dumps(_obs_info(conf), ensure_ascii=False)),
+                    ("line", lambda: _obs_line(_obs_info(conf)))):
+        try:
+            out.append("%s\t%s" % (key, one(fn())))
+        except Exception:  # noqa: BLE001 — как упавшая отдельная команда
+            pass
+    for key, fn in (("tag", lambda: proxy_tags(conf)), ("out", lambda: _xray_out_rows(conf, names))):
+        try:
+            out += ["%s\t%s" % (key, one(v)) for v in fn()]
+        except Exception:  # noqa: BLE001
+            pass
+    print("\n".join(out))
 
 
 # ── Подписка ──────────────────────────────────────────────
@@ -23346,9 +23848,19 @@ def cmd_xray_balancer(path, strategy):
     jsave(path, conf)
 
 
+def _xray_balancer(conf):
+    b = conf.get("routing", {}).get("balancers") or []
+    return b[0].get("strategy", {}).get("type", "random") if b else "off"
+
+
 def cmd_xray_balancer_get(path):
-    b = jload(path).get("routing", {}).get("balancers") or []
-    print(b[0].get("strategy", {}).get("type", "random") if b else "off")
+    print(_xray_balancer(jload(path)))
+
+
+def _obs_line(info):
+    host = info["probeUrl"].split("://", 1)[-1][:40]
+    extra = " · параллельно" if info["enableConcurrency"] else ""
+    return "%s · %s%s" % (info["probeInterval"], host, extra)
 
 
 def cmd_xray_observatory_get(path, fmt="json"):
@@ -23359,9 +23871,7 @@ def cmd_xray_observatory_get(path, fmt="json"):
                               1 if info["enableConcurrency"] else 0))
         return
     if fmt == "line":
-        host = info["probeUrl"].split("://", 1)[-1][:40]
-        extra = " · параллельно" if info["enableConcurrency"] else ""
-        print("%s · %s%s" % (info["probeInterval"], host, extra))
+        print(_obs_line(info))
         return
     if fmt != "json":
         die("формат: json|shell|line")
@@ -23504,9 +24014,13 @@ def cmd_xray_main(path, tag):
     jsave(path, conf)
 
 
+def _xray_main(conf):
+    rule = _xray_main_rule(conf.get("routing", {}).get("rules", []))
+    return "balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", "")
+
+
 def cmd_xray_main_get(path):
-    rule = _xray_main_rule(jload(path).get("routing", {}).get("rules", []))
-    print("balancer" if rule and rule.get("balancerTag") else (rule or {}).get("outboundTag", ""))
+    print(_xray_main(jload(path)))
 
 
 def cmd_xray_prepare(path, mode, peers=""):
@@ -23696,7 +24210,13 @@ ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
 def _typed(val, typ):
-    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл."""
+    """Значение по типу ключа: s строка, n число, b да/нет, j JSON, f файл;
+    L — список строк, R=колонки — список объектов (строки TSV): элементы через
+    \\x1f (_kvl, _kvr) — без отдельного Python на список, как с py json-list."""
+    if typ == "L":
+        return [x for x in val.split(KV_SEP) if x]
+    if typ.startswith("R="):
+        return _rows([_split_key(c) for c in typ[2:].split(",")], val.split(KV_SEP))
     if typ == "n":
         try:
             return int(val)
@@ -23723,9 +24243,23 @@ def _stdin_lines():
     return [l[:-1] if l.endswith("\r") else l for l in sys.stdin.read().split("\n")]
 
 
+KV_SEP = "\x1f"             # разделитель элементов в значениях L и R= (json-kv)
+
+
 def _split_key(key):
     name, _, typ = key.partition(":")
     return name, typ or "s"
+
+
+def _rows(spec, lines):
+    rows = []
+    for line in lines:
+        if not line:
+            continue
+        vals = line.split("\t")
+        vals += [""] * (len(spec) - len(vals))
+        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
+    return rows
 
 
 def cmd_json_kv():
@@ -23808,15 +24342,7 @@ def cmd_dns_check(path, *names):
 
 def cmd_json_rows(*cols):
     """Строки TSV → список объектов по колонкам «имя[:тип]»."""
-    spec = [_split_key(c) for c in cols]
-    rows = []
-    for line in _stdin_lines():
-        if not line:
-            continue
-        vals = line.split("\t")
-        vals += [""] * (len(spec) - len(vals))
-        rows.append({name: _typed(v, typ) for (name, typ), v in zip(spec, vals)})
-    print(json.dumps(rows, ensure_ascii=False))
+    print(json.dumps(_rows([_split_key(c) for c in cols], _stdin_lines()), ensure_ascii=False))
 
 
 def cmd_json_list():
@@ -23973,6 +24499,614 @@ def cmd_api_jobs(jobs_dir, *active_ids):
     print(json.dumps(rows, ensure_ascii=False))
 
 
+# ── Дата-центры Cloudflare ────────────────────────────────
+# colo из cdn-cgi/trace (FRA, AMS…) → город и страна: статус WARP по-человечески
+# и выбор страны поиска узла по названию, городу или коду. Данные — списки
+# speed.cloudflare.com/locations и cloudflarestatus.com (по сборке
+# Netrvin/cloudflare-colo-list, MIT), декабрь 2026; названия стран — по-русски.
+CF_COLOS = """
+AAE DZ Annaba
+ABJ CI Abidjan
+ABQ US Albuquerque
+ACC GH Accra
+ACX CN Xingyi
+ADB TR Izmir
+ADD ET Addis Ababa
+ADL AU Adelaide
+AGR IN Agra
+AIP IN Jalandhar
+AKL NZ Auckland
+AKX KZ Aktobe
+ALA KZ Almaty
+ALG DZ Algiers
+AMD IN Ahmedabad
+AMM JO Amman
+AMS NL Amsterdam
+ANC US Anchorage
+ARI CL Arica
+ARN SE Stockholm
+ARU BR Aracatuba
+ASK CI Yamoussoukro
+ASU PY Asunción
+ATH GR Athens
+ATL US Atlanta
+AUS US Austin
+AVA CN Anshun
+BAH BH Manama
+BAQ CO Barranquilla
+BBI IN Bhubaneswar
+BCN ES Barcelona
+BDQ IN Jamnagar
+BEG RS Belgrade
+BEL BR Belém
+BEY LB Beirut
+BGI BB Bridgetown
+BGR US Bangor
+BGW IQ Baghdad
+BKK TH Bangkok
+BLR IN Bangalore
+BNA US Nashville
+BNE AU Brisbane
+BOD FR Bordeaux
+BOG CO Bogotá
+BOM IN Mumbai
+BOS US Boston
+BRU BE Brussels
+BSB BR Brasilia
+BSR IQ Basra
+BTS SK Bratislava
+BUD HU Budapest
+BWN BN Bandar Seri Begawan
+CAI EG Cairo
+CAN CN Guangzhou
+CAW BR Campos dos Goytacazes
+CBR AU Canberra
+CCU IN Kolkata
+CDG FR Paris
+CEB PH Cebu
+CFC BR Cacador
+CGB BR Cuiaba
+CGD CN Changde
+CGK ID Jakarta
+CGO CN Zhengzhou
+CGP BD Chittagong
+CGY PH Cagayan de Oro
+CHC NZ Christchurch
+CJB IN Coimbatore
+CKG CN Chongqing
+CLE US Cleveland
+CLO CO Cali
+CLT US Charlotte
+CMB LK Colombo
+CMH US Columbus
+CNF BR Belo Horizonte
+CNN IN Kannur
+CNX TH Chiang Mai
+COK IN Kochi
+COR AR Córdoba
+CPH DK Copenhagen
+CPT ZA Cape Town
+CRK PH Tarlac City
+CSX CN Changsha
+CTU CN Chengdu
+CVG US Cincinnati
+CWB BR Curitiba
+CZL DZ Constantine
+CZX CN Changzhou
+DAC BD Dhaka
+DAD VN Da Nang
+DAR TZ Dar es Salaam
+DEL IN New Delhi
+DEN US Denver
+DFW US Dallas
+DKR SN Dakar
+DLA CM Douala
+DLC CN Dalian
+DME RU Moscow
+DMM SA Dammam
+DOH QA Doha
+DPS ID Denpasar
+DTW US Detroit
+DUB IE Dublin
+DUR ZA Durban
+DUS DE Düsseldorf
+DXB AE Dubai
+DYU TJ Dushanbe
+EBB UG Kampala
+EBL IQ Erbil
+EVN AM Yerevan
+EWR US Newark
+EZE AR Buenos Aires
+FCO IT Rome
+FIH CD Kinshasa
+FLN BR Florianopolis
+FOC CN Fuzhou
+FOR BR Fortaleza
+FRA DE Frankfurt
+FRU KG Bishkek
+FSD US Sioux Falls
+FUK JP Fukuoka
+FUO CN Foshan
+GBE BW Gaborone
+GDL MX Guadalajara
+GEO GY Georgetown
+GIG BR Rio de Janeiro
+GND GD St. George's
+GOT SE Gothenburg
+GRU BR São Paulo
+GUA GT Guatemala City
+GUM GU Hagatna
+GVA CH Geneva
+GYD AZ Baku
+GYE EC Guayaquil
+GYN BR Goiania
+HAK CN Chengmai
+HAM DE Hamburg
+HAN VN Hanoi
+HBA AU Hobart
+HEL FI Helsinki
+HFA IL Haifa
+HGH CN Shaoxing
+HKG HK Hong Kong
+HNL US Honolulu
+HRE ZW Harare
+HYD IN Hyderabad
+HYN CN Taizhou
+IAD US Ashburn
+IAH US Houston
+ICN KR Seoul
+IND US Indianapolis
+ISB PK Islamabad
+IST TR Istanbul
+ISU IQ Sulaymaniyah
+IXC IN Chandigarh
+JAI IN Jaipur
+JAX US Jacksonville
+JDO BR Juazeiro do Norte
+JED SA Jeddah
+JHB MY Johor Bahru
+JIB DJ Djibouti
+JNB ZA Johannesburg
+JOG ID Yogyakarta
+JOI BR Joinville
+JRG IN Sambalpur
+JXG CN Jiaxing
+KBP UA Kyiv
+KCH MY Kuching
+KEF IS Reykjavík
+KGL RW Kigali
+KHH TW Kaohsiung City
+KHI PK Karachi
+KHN CN Nanchang
+KIN JM Kingston
+KIV MD Chișinău
+KIX JP Osaka
+KMG CN Kunming
+KNU IN Kanpur
+KTM NP Kathmandu
+KUL MY Kuala Lumpur
+KWE CN Guiyang
+KWI KW Kuwait City
+LAD AO Luanda
+LAS US Las Vegas
+LAX US Los Angeles
+LCA CY Nicosia
+LED RU Saint Petersburg
+LHE PK Lahore
+LHR GB London
+LHW CN Lanzhou
+LIM PE Lima
+LIS PT Lisbon
+LJU SI Ljubljana
+LLK AZ Astara
+LLW MW Lilongwe
+LOS NG Lagos
+LPB BO La Paz
+LUH IN Ludhiana
+LUN ZM Lusaka
+LUX LU Luxembourg City
+LYA CN Luoyang
+LYS FR Lyon
+MAA IN Chennai
+MAD ES Madrid
+MAN GB Manchester
+MAO BR Manaus
+MBA KE Mombasa
+MCI US Kansas City
+MCT OM Muscat
+MDE CO Medellín
+MEL AU Melbourne
+MEM US Memphis
+MEX MX Mexico City
+MFM MO Macau
+MIA US Miami
+MLA MT Valletta
+MLE MV Male
+MLG ID Malang
+MNL PH Manila
+MPM MZ Maputo
+MRS FR Marseille
+MRU MU Port Louis
+MSP US Minneapolis
+MSQ BY Minsk
+MUC DE Munich
+MXP IT Milan
+NAG IN Nagpur
+NBO KE Nairobi
+NJF IQ Najaf
+NOU NC Noumea
+NQN AR Neuquen
+NQZ KZ Astana
+NRT JP Tokyo
+NVT BR Timbo
+OKA JP Naha
+OKC US Oklahoma City
+OMA US Omaha
+ORD US Chicago
+ORF US Norfolk
+ORN DZ Oran
+OSL NO Oslo
+OTP RO Bucharest
+OUA BF Ouagadougou
+PAT IN Patna
+PBH BT Thimphu
+PBM SR Paramaribo
+PDX US Portland
+PER AU Perth
+PHL US Philadelphia
+PHX US Phoenix
+PIT US Pittsburgh
+PKX CN Beijing
+PMO IT Palermo
+PMW BR Palmas
+PNH KH Phnom Penh
+PNQ IN Pune
+POA BR Porto Alegre
+POS TT Port of Spain
+PPT PF Tahiti
+PRG CZ Prague
+PRN XK Prishtine
+PTY PA Panama City
+QRO MX Queretaro
+QWJ BR Americana
+RAO BR Ribeirao Preto
+RDU US Durham
+REC BR Recife
+RIC US Richmond
+RIX LV Riga
+RUH SA Riyadh
+RUN RE Saint-Denis
+SAN US San Diego
+SAP HN San Pedro Sula
+SAT US San Antonio
+SCL CL Santiago
+SDQ DO Santo Domingo
+SEA US Seattle
+SFO US San Francisco
+SGN VN Ho Chi Minh City
+SHA CN Shanghai
+SIN SG Singapore
+SJC US San Jose
+SJK BR São José dos Campos
+SJO CR San José
+SJP BR São José do Rio Preto
+SJU PR San Juan
+SJW CN Hengshui
+SKG GR Thessaloniki
+SKP MK Skopje
+SLC US Salt Lake City
+SMF US Sacramento
+SOD BR Sorocaba
+SOF BG Sofia
+SSA BR Salvador
+STI DO Santiago de los Caballeros
+STL US St. Louis
+STR DE Stuttgart
+SUV FJ Suva
+SYD AU Sydney
+SZX CN Shenzhen
+TAO CN Qingdao
+TBS GE Tbilisi
+TEN CN Tongren
+TEZ IN Nagaon
+TGU HN Tegucigalpa
+TIA AL Tirana
+TLH US Tallahassee
+TLL EE Tallinn
+TLV IL Tel Aviv
+TNA CN Jinan
+TNR MG Antananarivo
+TPA US Tampa
+TPE TW Taipei
+TUN TN Tunis
+TXL DE Berlin
+TYN CN Yangquan
+UDI BR Uberlandia
+UDR IN Udaipur
+UIO EC Quito
+ULN MN Ulaanbaatar
+URT TH Surat Thani
+VCP BR Campinas
+VIE AT Vienna
+VIX BR Vitoria
+VNO LT Vilnius
+VTE LA Vientiane
+WAW PL Warsaw
+WDH NA Windhoek
+WLG NZ Wellington
+WRO PL Wroclaw
+WUH CN Wuhan
+XAP BR Chapeco
+XFN CN Xiangyang
+XIY CN Baoji
+XNH IQ Nasiriyah
+YHZ CA Halifax
+YUL CA Montréal
+YVR CA Vancouver
+YWG CA Winnipeg
+YXE CA Saskatoon
+YYC CA Calgary
+YYZ CA Toronto
+ZAG HR Zagreb
+ZDM PS Ramallah
+ZRH CH Zurich
+"""
+CC_RU = """
+AE ОАЭ
+AL Албания
+AM Армения
+AO Ангола
+AR Аргентина
+AT Австрия
+AU Австралия
+AZ Азербайджан
+BB Барбадос
+BD Бангладеш
+BE Бельгия
+BF Буркина-Фасо
+BG Болгария
+BH Бахрейн
+BN Бруней
+BO Боливия
+BR Бразилия
+BT Бутан
+BW Ботсвана
+BY Беларусь
+CA Канада
+CD ДР Конго
+CH Швейцария
+CI Кот-д’Ивуар
+CL Чили
+CM Камерун
+CN Китай
+CO Колумбия
+CR Коста-Рика
+CY Кипр
+CZ Чехия
+DE Германия
+DJ Джибути
+DK Дания
+DO Доминиканская Республика
+DZ Алжир
+EC Эквадор
+EE Эстония
+EG Египет
+ES Испания
+ET Эфиопия
+FI Финляндия
+FJ Фиджи
+FR Франция
+GB Великобритания
+GD Гренада
+GE Грузия
+GH Гана
+GR Греция
+GT Гватемала
+GU Гуам
+GY Гайана
+HK Гонконг
+HN Гондурас
+HR Хорватия
+HU Венгрия
+ID Индонезия
+IE Ирландия
+IL Израиль
+IN Индия
+IQ Ирак
+IS Исландия
+IT Италия
+JM Ямайка
+JO Иордания
+JP Япония
+KE Кения
+KG Киргизия
+KH Камбоджа
+KR Южная Корея
+KW Кувейт
+KZ Казахстан
+LA Лаос
+LB Ливан
+LK Шри-Ланка
+LT Литва
+LU Люксембург
+LV Латвия
+MD Молдова
+MG Мадагаскар
+MK Северная Македония
+MN Монголия
+MO Макао
+MT Мальта
+MU Маврикий
+MV Мальдивы
+MW Малави
+MX Мексика
+MY Малайзия
+MZ Мозамбик
+NA Намибия
+NC Новая Каледония
+NG Нигерия
+NL Нидерланды
+NO Норвегия
+NP Непал
+NZ Новая Зеландия
+OM Оман
+PA Панама
+PE Перу
+PF Французская Полинезия
+PH Филиппины
+PK Пакистан
+PL Польша
+PR Пуэрто-Рико
+PS Палестинские территории
+PT Португалия
+PY Парагвай
+QA Катар
+RE Реюньон
+RO Румыния
+RS Сербия
+RU Россия
+RW Руанда
+SA Саудовская Аравия
+SE Швеция
+SG Сингапур
+SI Словения
+SK Словакия
+SN Сенегал
+SR Суринам
+TH Таиланд
+TJ Таджикистан
+TN Тунис
+TR Турция
+TT Тринидад и Тобаго
+TW Тайвань
+TZ Танзания
+UA Украина
+UG Уганда
+US США
+VN Вьетнам
+XK Косово
+ZA ЮАР
+ZM Замбия
+ZW Зимбабве
+"""
+
+
+def _colos():
+    return [ln.split(" ", 2) for ln in CF_COLOS.strip().splitlines()]
+
+
+def _cc_ru():
+    return dict(ln.split(" ", 1) for ln in CC_RU.strip().splitlines())
+
+
+def _fold(s):
+    """Для поиска: регистр, ё/е и диакритика не важны (Düsseldorf = dusseldorf)."""
+    s = unicodedata.normalize("NFKD", str(s).lower().replace("ё", "е"))
+    return "".join(ch for ch in s if not unicodedata.combining(ch))
+
+
+def colo_countries():
+    """Страны с дата-центрами: [{cc, name, cities}] по алфавиту русских названий."""
+    ru, by = _cc_ru(), {}
+    for _, cc, city in _colos():
+        cities = by.setdefault(cc, [])
+        if city not in cities:
+            cities.append(city)
+    return sorted(({"cc": cc, "name": ru.get(cc, cc), "cities": sorted(v)} for cc, v in by.items()),
+                  key=lambda r: _fold(r["name"]))
+
+
+def cmd_ws_countries():
+    """Вывод warpscout scan -json (stdin) → коды стран узлов, где есть рабочие
+    endpoint, по убыванию числа (поровну — в порядке вывода сканера). Страна — по коду узла (FRA → DE) из таблицы
+    дата-центров, нет его там — node_country из двух букв. Узлы, которые DPI
+    рвёт посреди сессии (torn-down и т. п.), не в счёт. Вход не JSON (старая
+    сборка без -json) — выход 3: тогда о стране ничего не известно."""
+    text = sys.stdin.read()
+    # JSON сканера — вперемешку со строками хода («28/70»), одной строкой или
+    # с переносами: берём каждый целый JSON-объект, где бы он ни начинался
+    docs, dec, i = [], json.JSONDecoder(), 0
+    while True:
+        m = re.compile(r"[{\[]").search(text, i)
+        if not m:
+            break
+        try:
+            obj, end = dec.raw_decode(text, m.start())
+        except ValueError:
+            i = m.start() + 1
+            continue
+        if isinstance(obj, (dict, list)):
+            docs.append(obj)
+        i = end
+    if not docs:
+        sys.exit(3)
+    colo_cc = {c[0]: c[1] for c in _colos()}
+    count = {}
+
+    def walk(x):
+        if isinstance(x, list):
+            for y in x:
+                walk(y)
+        elif isinstance(x, dict):
+            node = str(x.get("node") or x.get("colo") or "").upper()
+            ncc = str(x.get("node_country") or x.get("country") or "").upper()
+            cc = colo_cc.get(node) or (ncc if re.fullmatch(r"[A-Z]{2}", ncc) else "")
+            if cc:
+                count[cc] = count.get(cc, 0) + 1
+            for k, v in x.items():
+                if isinstance(v, (dict, list)) and not re.search(r"torn|drop|fail|error|reject", str(k), re.I):
+                    walk(v)
+    for d in docs:
+        walk(d)
+    order = list(count)
+    for cc in sorted(count, key=lambda c: (-count[c], order.index(c))):
+        print(cc)
+
+
+def cmd_colo(code):
+    """FRA → «Frankfurt<TAB>DE<TAB>Германия»; неизвестный код — пусто, код 1."""
+    code = code.strip().upper()
+    for c, cc, city in _colos():
+        if c == code:
+            print("%s\t%s\t%s" % (city, cc, _cc_ru().get(cc, cc)))
+            return
+    sys.exit(1)
+
+
+_TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+def colo_search(query, rows=None):
+    """Страны по запросу. Две буквы, совпавшие с кодом, — только эта страна;
+    иначе начало слова в названии или городе: «герм», «франкф» (кириллица
+    транслитом — города латиницей), «dussel». Пусто — все."""
+    rows = colo_countries() if rows is None else rows
+    q = _fold(query).strip()
+    if not q:
+        return rows
+    exact = [r for r in rows if r["cc"].lower() == q]
+    if exact:
+        return exact
+    qs = {q, "".join(_TRANSLIT.get(ch, ch) for ch in q)}
+    words = lambda t: re.split(r"[\s\-'.]+", _fold(t))
+    return [r for r in rows if any(w.startswith(x) for x in qs for t in [r["name"], *r["cities"]] for w in words(t))]
+
+
+def cmd_colo_find(*words):
+    """Страны по запросу — «DE<TAB>Германия» построчно (меню awg2)."""
+    if not " ".join(words).strip():
+        return
+    for r in colo_search(" ".join(words)):
+        print("%s\t%s" % (r["cc"], r["name"]))
+
+
+def cmd_colo_countries(*words):
+    """Страны с дата-центрами (по запросу — найденные) в JSON: бот и панель."""
+    print(json.dumps(colo_search(" ".join(words)), ensure_ascii=False))
+
+
 def cmd_tg_targets(conf, admins_json):
     """Кому слать уведомления от таймеров: токен, прокси бота и ID
     владельцев (ADMIN_ID, у старых ботов ADMIN_CHAT_ID) и приглашённых
@@ -24001,12 +25135,81 @@ def cmd_tg_targets(conf, admins_json):
 
 
 def cmd_api_envelope(rc, data_file, log_file):
+    print(json.dumps(_api_envelope(rc, data_file, log_file), ensure_ascii=False))
+
+
+def cmd_trace_profile(path, t0, t1, rc):
+    """Трассировка bash (PS4 «+ВРЕМЯ СТЕК_ФУНКЦИЙ|команда») → где время:
+    функции — с вложенными, шаги — имя программы без аргументов."""
+    ev = []
     try:
-        raw = read(data_file).strip()
+        with open(path, errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\++(\d+\.\d+) ([^|]*)\|(.*)$", line.rstrip("\n"))
+                if m:
+                    ev.append((float(m.group(1)), m.group(2).split(), m.group(3)))
+    except OSError:
+        pass
+    ev.sort(key=lambda e: e[0])
+    end = float(t1)
+    incl, steps = {}, {}
+    for i, (t, stack, cmd) in enumerate(ev):
+        d = ((ev[i + 1][0] if i + 1 < len(ev) else end) - t) * 1000
+        for fn in set(stack):
+            if fn not in ("main", "api_dispatch", "source"):
+                incl[fn] = incl.get(fn, 0.0) + d
+        word = (cmd.split() or [""])[0].strip("'\"")
+        if not re.fullmatch(r"[\w.:-]{1,40}", word) or "=" in word:
+            word = "…"
+        key = (word, stack[0] if stack else "")
+        steps[key] = steps.get(key, 0.0) + d
+    funcs = sorted(incl.items(), key=lambda x: -x[1])[:14]
+    top = sorted(steps.items(), key=lambda x: -x[1])[:10]
+    print(json.dumps({"total": round((end - float(t0)) * 1000), "rc": int(rc), "n": len(ev),
+                      "funcs": [{"fn": fn, "ms": round(ms)} for fn, ms in funcs],
+                      "steps": [{"cmd": w, "fn": fn, "ms": round(ms)} for (w, fn), ms in top]}, ensure_ascii=False))
+
+
+def cmd_api_data(data_file):
+    """Данные команды из её файла — готовым JSON (в том числе отложенные, «#awg2-defer»)."""
+    print(json.dumps(_api_envelope("0", data_file, os.devnull)["data"], ensure_ascii=False))
+
+
+def cmd_api_batch_env(*triples):
+    """Ответы команд пакета (код, файл данных, файл журнала)... → список."""
+    print(json.dumps([_api_envelope(*triples[i:i + 3]) for i in range(0, len(triples) - 2, 3)], ensure_ascii=False))
+
+
+_DEFER = "#awg2-defer\t"
+_DEFER_FN = {"json-kv": "cmd_json_kv", "json-rows": "cmd_json_rows", "json-list": "cmd_json_list",
+             "batch-env": "cmd_api_batch_env"}
+
+
+def _deferred(raw):
+    """«#awg2-defer<TAB>преобразователь<TAB>аргументы…» и строки → данные: JSON
+    собирается здесь, тем же запуском, что и ответ (api_obj, api_rows, api_list)."""
+    head, _, body = raw.partition("\n")
+    parts = head.split("\t")[1:]
+    fn = globals().get(_DEFER_FN.get(parts[0] if parts else "", ""))
+    if fn is None:
+        return None
+    old_in, old_out = sys.stdin, sys.stdout
+    sys.stdin, sys.stdout = io.StringIO(body), io.StringIO()
+    try:
+        fn(*parts[1:])
+        out = sys.stdout.getvalue()
+    finally:
+        sys.stdin, sys.stdout = old_in, old_out
+    return json.loads(out)
+
+
+def _api_envelope(rc, data_file, log_file):
+    try:
+        raw = read(data_file)
     except OSError:
         raw = ""
     try:
-        data = json.loads(raw) if raw else None
+        data = _deferred(raw) if raw.startswith(_DEFER) else (json.loads(raw.strip()) if raw.strip() else None)
     except ValueError:
         data = None
     try:
@@ -24018,8 +25221,7 @@ def cmd_api_envelope(rc, data_file, log_file):
     if rc != "0":
         errs = [l.strip()[1:].strip() for l in log.splitlines() if l.strip().startswith("×")]
         error = errs[-1] if errs else (log.splitlines()[-1].strip() if log else "код %s" % rc)
-    print(json.dumps({"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error},
-                     ensure_ascii=False))
+    return {"ok": rc == "0", "rc": int(rc), "data": data, "log": log, "error": error}
 
 
 # ════════════════════════ архивы ════════════════════════
@@ -24595,9 +25797,10 @@ COMMANDS = {
     "net-of": cmd_net_of, "pick-net": cmd_pick_net, "net-overlaps": cmd_net_overlaps,
     "allowed-except": cmd_allowed_except,
     "rand-key": cmd_rand_key, "phobos-link": cmd_phobos_link, "exit-conf-fix": cmd_exit_conf_fix,
+    "warp-merge": cmd_warp_merge, "ws-junk": cmd_ws_junk,
     "conf-hooks": cmd_conf_hooks, "mod-compat-patch": cmd_mod_compat_patch,
     "xray-link": cmd_xray_link, "xray-default": cmd_xray_default, "xray-add": cmd_xray_add,
-    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
+    "xray-del": cmd_xray_del, "xray-tags": cmd_xray_tags, "xray-outs": cmd_xray_outs, "xray-facts": cmd_xray_facts, "xray-restore-clean": cmd_xray_restore_clean, "xray-probe": cmd_xray_probe,
     "xray-probe-tag": cmd_xray_probe_tag, "xray-tun-probe": cmd_xray_tun_probe, "xray-compat": cmd_xray_compat,
     "xray-test-copy": cmd_xray_test_copy,
     "xray-balancer": cmd_xray_balancer, "xray-balancer-get": cmd_xray_balancer_get,
@@ -24612,6 +25815,7 @@ COMMANDS = {
     "clients-json": cmd_clients_json, "api-envelope": cmd_api_envelope,
     "api-job-status": cmd_api_job_status, "api-jobs": cmd_api_jobs,
     "tg-targets": cmd_tg_targets,
+    "api-batch-env": cmd_api_batch_env, "api-data": cmd_api_data, "trace-profile": cmd_trace_profile, "colo": cmd_colo, "ws-countries": cmd_ws_countries, "colo-countries": cmd_colo_countries, "colo-find": cmd_colo_find,
 }
 
 def main():
@@ -24631,5 +25835,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=4dc0ec261676155e
+_BUILD_SUM=7c466c1ad8e0b185
 main "$@"
