@@ -1207,7 +1207,7 @@ unit_active() {
 }
 # Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
 # оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
-# units — службы, markers — метки awg0.conf, kernel — ядро и модуль,
+# units — службы, markers — метки ${AWG_IF}.conf, kernel — ядро и модуль,
 # clients — имена и адреса клиентов, wgobf — настройки обфускатора и службы
 # его профилей (после units)
 _api_ro_prefetch() {  # units|markers|kernel|clients|wgobf...
@@ -1731,9 +1731,9 @@ taken_networks() {
 }
 
 # ═════ conf ═════
-# Конфиг сервера awg0.conf и файлы клиентов.
+# Конфиг сервера ${AWG_IF}.conf и файлы клиентов.
 #
-# Шапка awg0.conf — служебные метки «# КЛЮЧ=значение» до секции [Interface].
+# Шапка ${AWG_IF}.conf — служебные метки «# КЛЮЧ=значение» до секции [Interface].
 # Их читает и Telegram-бот, поэтому имена меток не меняются:
 #   AWG_PROFILE     lite | pro | standard (устаревший)
 #   AWG_PROTO       2.0 | 3.0 | 3.1 (нет метки — 2.0)
@@ -1751,7 +1751,7 @@ server_exists() { [[ -f "$SERVER_CONF" ]]; }
 iface_up() { ip link show "$AWG_IF" &>/dev/null; }
 
 # ── Метки шапки ───────────────────────────────────────────
-# В читающем вызове API метки шапки awg0.conf читаются один раз
+# В читающем вызове API метки шапки ${AWG_IF}.conf читаются один раз
 # (_conf_markers_load) — сводки спрашивают их по многу раз и в подпроцессах
 declare -gA _CONF_MK=()
 _CONF_MK_ON=""
@@ -2583,7 +2583,7 @@ mod_rebuild_all() {
 # набор ядер после неудачи — не чаще раза в 6 часов: сборка — минуты
 # процессора. Идёт установка пакетов (dpkg, dkms) — проход пропускается, без
 # ожидания замка apt. Сервер уже загрузился в ядро без модуля — после сборки
-# ремонт загружает модуль и поднимает awg0. Сам сервер не перезагружается.
+# ремонт загружает модуль и поднимает ${AWG_IF}. Сам сервер не перезагружается.
 _kfix_get() { sed -n "s/^$1=//p" "$KFIX_STATE" 2>/dev/null | tail -1; }
 _kfix_num() { local v; v=$(_kfix_get "$1"); [[ "$v" =~ ^[0-9]{1,20}$ ]] && echo "$v" || echo 0; }
 _kfix_set() {  # КЛЮЧ=ЗНАЧЕНИЕ...
@@ -2683,7 +2683,7 @@ mod_autofix() {  # [force] — force: не ждать 6 часов после н
   running=$(uname -r)
   # Сервер уже работает на этом ядре без модуля (перезагрузился раньше сборки)
   if [[ " $ks " == *" $running "* ]] && ! mod_loaded; then
-    info "Сервер работает на этом ядре без модуля — загружаю модуль и поднимаю awg0"
+    info "Сервер работает на этом ядре без модуля — загружаю модуль и поднимаю ${AWG_IF}"
     do_repair >>"$MOD_LOG" 2>&1 || true
     if mod_loaded; then ok "Модуль загружен"; else err "Модуль не загрузился — dmesg | tail -20"; fi
     if server_exists; then if iface_up; then ok "${AWG_IF} поднят"; else err "${AWG_IF} не поднялся — Сервер → Починить"; fi; fi
@@ -3320,7 +3320,7 @@ mimicry_from_spec() {
 mimicry_tag() { (( ${#I_LINES[@]} )) && echo "$MIMICRY" || echo none; }
 
 # ═════ server ═════
-# Сервер awg0: установка компонентов, создание, запуск, ремонт,
+# Сервер ${AWG_IF}: установка компонентов, создание, запуск, ремонт,
 # перегенерация параметров и смена версии протокола.
 
 # ── Установка компонентов ─────────────────────────────────
@@ -3519,10 +3519,10 @@ awg_up_diag() {
 
 setup_autostart() {
   mkdir -p "$AUTOSTART_DROPIN"
-  printf '[Service]\nExecStart=\nExecStart=/usr/bin/awg-quick up awg0\n' \
+  printf '[Service]\nExecStart=\nExecStart=/usr/bin/awg-quick up ${AWG_IF}\n' \
     | write_file "$AUTOSTART_DROPIN/override.conf" 644
   systemctl daemon-reload
-  systemctl enable awg-quick@${AWG_IF} &>/dev/null || warn "Не удалось включить автозапуск awg0"
+  systemctl enable awg-quick@${AWG_IF} &>/dev/null || warn "Не удалось включить автозапуск ${AWG_IF}"
   mod_autoload
 }
 
@@ -3580,7 +3580,7 @@ proto31_cached() {
   return "$rc"
 }
 
-# Внешний интерфейс в правиле NAT awg0.conf — аплинк, на котором создан сервер.
+# Внешний интерфейс в правиле NAT ${AWG_IF}.conf — аплинк, на котором создан сервер.
 conf_uplink() {
   [[ -f "$SERVER_CONF" ]] || return 1
   sed -nE 's/^PostUp *=.*POSTROUTING -s [^ ]+ -o ([^ ]+) -j MASQUERADE.*/\1/p' "$SERVER_CONF" | head -1 | grep .
@@ -3594,7 +3594,7 @@ conf_uplink() {
 # туннель). Восстановление бэкапа (force) переносит всегда: интерфейс с тем
 # же именем на новом VPS может быть совсем другим (приватный eth0). Поднятый
 # ${AWG_IF} опускается до правки — его PostDown снимает старое правило NAT, иначе
-# оно оставалось в iptables — и поднимается снова. 0 — awg0.conf поправлен.
+# оно оставалось в iptables — и поднимается снова. 0 — ${AWG_IF}.conf поправлен.
 conf_uplink_sync() {  # [force]
   local old dev up=0 rc=0
   old=$(conf_uplink) || return 1
@@ -3999,7 +3999,7 @@ server_reboot() {
 # ── Перезапуск и ремонт ───────────────────────────────────
 do_restart() {
   server_exists || { err "Сервер не создан"; return 1; }
-  info "Перезапуск awg0..."
+  info "Перезапуск ${AWG_IF}..."
   server_restart && ok "${AWG_IF} перезапущен"
 }
 
@@ -4095,13 +4095,13 @@ do_repair() {
   old=$(conf_uplink || true)
   if [[ -n "$dev" && -n "$old" && "$old" != "$dev" ]]; then
     if ip link show "$old" &>/dev/null; then
-      info "NAT в awg0.conf — на $old (маршрут по умолчанию — через $dev): оставляю как настроено"
+      info "NAT в ${AWG_IF}.conf — на $old (маршрут по умолчанию — через $dev): оставляю как настроено"
     else
-      _issue "NAT в awg0.conf — на $old, такого интерфейса нет; выход сервера — $dev"
+      _issue "NAT в ${AWG_IF}.conf — на $old, такого интерфейса нет; выход сервера — $dev"
       conf_uplink_sync && _fixed "NAT перенесён на $dev"
     fi
   fi
-  # NAT проверяется на интерфейсе из awg0.conf: выбранный сознательно не
+  # NAT проверяется на интерфейсе из ${AWG_IF}.conf: выбранный сознательно не
   # перебивается правилом на аплинк по умолчанию
   old=$(conf_uplink || true); [[ -n "$old" ]] && ip link show "$old" &>/dev/null && dev="$old"
   if [[ -n "$dev" && -n "$net" ]]; then
@@ -4112,7 +4112,7 @@ do_repair() {
   [[ "$perm" == 600 ]] || { _issue "Права $SERVER_CONF = $perm"; chmod 600 "$SERVER_CONF" && _fixed "Права 600"; }
   perm=$(stat -c %a "$AWG_DIR")
   [[ "$perm" == 700 ]] || { _issue "Права $AWG_DIR = $perm"; chmod 700 "$AWG_DIR" && _fixed "Права 700"; }
-  unit_enabled awg-quick@${AWG_IF} || { _issue "Нет автозапуска awg0"; setup_autostart && _fixed "Автозапуск включён"; }
+  unit_enabled awg-quick@${AWG_IF} || { _issue "Нет автозапуска ${AWG_IF} "; setup_autostart && _fixed "Автозапуск включён"; }
 
   echo ""
   if (( REPAIR_ISSUES == 0 )); then success_box "Всё в порядке"
@@ -4408,7 +4408,7 @@ do_reset_server() {
   server_exists || { info "Сервер не создан"; return 0; }
   echo ""
   hdr "Сброс сервера"
-  warn "Будут удалены awg0, $SERVER_CONF и все клиенты ($(client_files | wc -l))."
+  warn "Будут удалены ${AWG_IF}, $SERVER_CONF и все клиенты ($(client_files | wc -l))."
   info "Компоненты и бэкапы остаются; авто-бэкап будет сделан."
   read_confirm "${R}  Подтверди сброс (введи yes): ${N}" || { info "Отменено"; return 0; }
   server_reset
@@ -4457,7 +4457,7 @@ share_config() {  # файл [qr]
   echo -e "${Y}  ──────────────${N}"
 }
 
-# Добавляет клиента в awg0.conf и в работающий интерфейс, пишет его конфиг.
+# Добавляет клиента в ${AWG_IF}.conf и в работающий интерфейс, пишет его конфиг.
 # Мимикрия берётся из I_LINES/MIMICRY. $5 — срок действия (unix-время), пусто — бессрочно.
 client_add() {
   local name="$1" addr="$2" dns="$3" mtu="$4" expire="${5:-}" priv pub psk size ent=""
@@ -4562,7 +4562,7 @@ client_reissue() {  # имя
     awg set "$AWG_IF" peer "$old" remove 2>/dev/null
     awg set "$AWG_IF" peer "$pub" preshared-key <(printf '%s\n' "$psk") \
       allowed-ips "$(clients_tsv | awk -F'\t' -v k="$pub" '$2 == k {print $3; exit}')" \
-      || warn "Ядро не приняло новый ключ — перезапусти awg0"
+      || warn "Ядро не приняло новый ключ — перезапусти ${AWG_IF}"
   fi
   [[ -f "$TRAFFIC_DB" ]] && { py traffic-rekey "$TRAFFIC_DB" "$old" "$pub" || warn "Счётчики трафика начнутся заново"; }
   rm -f "$EXPIRE_STATE_DIR/warn1h_${old//[^A-Za-z0-9]/_}"
@@ -4586,7 +4586,7 @@ _client_write_mimicry() {  # имя — записать текущие I_LINES
   f=$(client_file "$name")
   cp -a "$f" "$f.bak.$(date +%s)"
   i_lines_block | py i-replace "$f" || return 1
-  peer_meta_set "$name" mimicry "$(mimicry_tag)" || warn "Метку в awg0.conf обновить не удалось"
+  peer_meta_set "$name" mimicry "$(mimicry_tag)" || warn "Метку в ${AWG_IF}.conf обновить не удалось"
   ok "Мимикрия $name: $(mimicry_tag), пакетов: ${#I_LINES[@]}"
   warn "Клиенту нужен новый конфиг"
 }
@@ -5023,7 +5023,7 @@ do_clients_menu() {
 # через сервер-вход — любой сервер, где UDP-порт проброшен сюда (каскад Тулзы,
 # свой iptables, nginx stream). В конфиге такого клиента Endpoint — адрес
 # входа; ключи, лимиты, скорость, сроки и выходы — как у всех, сервер разницы
-# не видит. Хранение — py entry: список в шапке awg0.conf, вход клиента —
+# не видит. Хранение — py entry: список в шапке ${AWG_IF}.conf, вход клиента —
 # метка его пира, поэтому всё попадает в любой бэкап вместе с клиентами.
 
 entry_direct() { echo "$(endpoint_host):$(server_port)"; }
@@ -5082,7 +5082,7 @@ _entry_apply() {
 # ── Итоги проверок ────────────────────────────────────────
 # «имя<TAB>адрес<TAB>ok|fail|unknown<TAB>время» в $STATE_DIR/entry-check:
 # итог относится к адресу — новый адрес входа проверяется заново. Не в
-# awg0.conf: после переезда на другой сервер вход проверяется там.
+# ${AWG_IF}.conf: после переезда на другой сервер вход проверяется там.
 _entry_check_file() { echo "$STATE_DIR/entry-check"; }
 
 _entry_check_save() {  # имя адрес статус
@@ -5269,7 +5269,7 @@ _entry_ipv6_self() {  # адрес порт
   # Сокеты AWG в ядре: есть строки, а IPv6 среди них нет — AWG IPv6 не слушает
   ls=$(ss -lunH "sport = :$p" 2>/dev/null || true)
   if [[ -n "$ls" ]] && ! grep -qE '\[::\]|\*:' <<< "$ls"; then
-    ENTRY_PROBE_WHY="AWG не слушает порт $p по IPv6 — перезапусти awg0"; return 1
+    ENTRY_PROBE_WHY="AWG не слушает порт $p по IPv6 — перезапусти ${AWG_IF}"; return 1
   fi
   if ufw_active; then
     grep -qiE '^[[:space:]]*IPV6[[:space:]]*=[[:space:]]*no' "$UFW_DEFAULTS" 2>/dev/null \
@@ -5621,7 +5621,7 @@ expire_install() {
   write_unit awg2-expire.service <<EOF
 [Unit]
 Description=AWG Toolza — сроки и трафик клиентов
-After=awg-quick@awg0.service network-online.target
+After=awg-quick@${AWG_IF}.service network-online.target
 
 [Service]
 Type=oneshot
@@ -5809,12 +5809,12 @@ do_expire_menu() {
 # ═════ speed ═════
 # Скорость клиентов — одна цифра (Мбит/с) на оба направления.
 #
-# Скачивание (сервер → клиент): HTB на выходе awg0, у каждого клиента своя
+# Скачивание (сервер → клиент): HTB на выходе ${AWG_IF}, у каждого клиента своя
 # полоса по его адресу в VPN, внутри — fq_codel. Отдача (клиент → сервер):
 # Linux выравнивает только исходящую очередь, поэтому вход ${AWG_IF} по адресам
 # ограниченных клиентов перенаправляется в ifb-интерфейс и режется там тем же
 # HTB. Нет модуля ifb — отдача режется полисером на входе ${AWG_IF} (грубее).
-# Весь трафик клиента проходит через awg0, поэтому скорость действует при
+# Весь трафик клиента проходит через ${AWG_IF}, поэтому скорость действует при
 # любом маршруте: напрямую, WARP, Xray, exit-ноды.
 #
 # Метки клиента в конфиге сервера:
@@ -5831,7 +5831,7 @@ SPEED_H="a2"             # свой handle корня: чужую очередь
 SPEED_MAX=10000          # Мбит/с
 SPEED_ERR=""
 
-# Корень awg0: ours — наша HTB; free — очередь по умолчанию (handle 0:);
+# Корень ${AWG_IF}: ours — наша HTB; free — очередь по умолчанию (handle 0:);
 # busy — чужая, её не трогаем.
 _speed_root() {
   local q
@@ -6253,7 +6253,7 @@ rt_rules_file() {  # файл таблица
   return 0
 }
 
-# Трафик к самим клиентам VPN (подсети awg0 и wgobf0) — по main, мимо таблиц
+# Трафик к самим клиентам VPN (подсети ${AWG_IF} и wgobf0) — по main, мимо таблиц
 # туннелей: иначе клиент в туннеле не достучится до соседа, а ответ соседу
 # уйдёт в туннель. suppress_prefixlength 0 — маршрут по умолчанию из main не
 # берётся: нет интерфейса клиентов — пакет идёт дальше по правилам, как раньше.
@@ -6268,7 +6268,7 @@ rt_local_rule() {  # подсеть...
   return 0
 }
 
-# NAT и FORWARD между awg0 и туннелем. Правила помечены «awg2-tun-<dev>».
+# NAT и FORWARD между ${AWG_IF} и туннелем. Правила помечены «awg2-tun-<dev>».
 rt_fw_up() {  # устройство [nonat]
   local dev="$1" net wnet tag="awg2-tun-$1"
   net=$(server_net) || return 1
@@ -6295,7 +6295,7 @@ rt_fw_up() {  # устройство [nonat]
   # он сам («всё, что не в wgobf0»), здесь — только MSS на обратном пути
   ipt_add -t mangle FORWARD -i "$dev" -o "$WGOBF_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu -m comment --comment "$tag"
   # Обратная проверка пути для адреса клиента ведёт в таблицу туннеля, а не
-  # на awg0 — строгий rp_filter такие пакеты молча дропает.
+  # на ${AWG_IF} — строгий rp_filter такие пакеты молча дропает.
   rp_filter_loose "$dev" "$AWG_IF" "$WGOBF_IF"
 }
 
@@ -6719,7 +6719,7 @@ _warp_autostart_install() {
   write_unit awg-warp.service <<EOF
 [Unit]
 Description=AWG Toolza — WARP для клиентов AWG
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 ConditionPathExists=$WARP_STATE
 ConditionPathExists=$WARP_CONF
@@ -6806,7 +6806,7 @@ _usque_write() {
   write_unit awg-usque.service <<EOF
 [Unit]
 Description=AWG Toolza — WARP через usque (MASQUE)
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@=${AWG_IF}.service
 Wants=network-online.target
 ConditionPathExists=$USQUE_CONF
 
@@ -7584,7 +7584,7 @@ do_warp_menu() {
 #
 # DoT (853) режется в mangle PREROUTING, а не в FORWARD: PostUp сервера
 # вставляет «FORWARD -i ${AWG_IF} -j ACCEPT» первым правилом при каждом подъёме
-# awg0, и DROP ниже него никогда не срабатывал бы.
+# ${AWG_IF}, и DROP ниже него никогда не срабатывал бы.
 
 DNS_TAG="awg2-dns"
 DNS_UNIT="dnscrypt-proxy.service"
@@ -7716,7 +7716,7 @@ _dns_emit_helpers() {
   write_unit awg-dns-persist.service <<EOF
 [Unit]
 Description=AWG Toolza — перехват DNS клиентов в dnscrypt-proxy
-After=network-online.target awg-quick@awg0.service $DNS_UNIT
+After=network-online.target awg-quick@${AWG_IF}.service $DNS_UNIT
 Wants=network-online.target
 
 [Service]
@@ -9142,7 +9142,7 @@ _xray_write_units() {  # режим
   write_unit "$XRAY_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — Xray
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@{AWG_IF}.service
 Wants=network-online.target
 ConditionPathExists=$XRAY_STATE
 
@@ -9186,7 +9186,7 @@ EOF
   write_unit "$XRAY_ROUTING_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — маршруты клиентов в Xray
-After=$after awg-quick@awg0.service
+After=$after awg-quick@${AWG_IF}.service
 PartOf=$XRAY_UNIT
 ConditionPathExists=$XRAY_STATE
 
@@ -9491,7 +9491,7 @@ t2s_up() {
   write_unit "$T2S_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — клиенты через SOCKS5 (tun2socks)
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 
 [Service]
@@ -9978,7 +9978,7 @@ _exits_write_unit() {
   write_unit "$EXITS_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — маршруты клиентов через exit-ноды
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 
 [Service]
@@ -10430,7 +10430,7 @@ do_exits_menu() {
 # (WireGuard не умеет слушать только lo), открыт лишь порт обфускатора.
 #
 # С AWG не пересекается: свой интерфейс и /24, туннели тулзы маршрутизируют
-# только подсеть awg0, правила iptables и UFW помечены «awg-wgobf», клиенты
+# только подсеть ${AWG_IF}, правила iptables и UFW помечены «awg-wgobf», клиенты
 # лежат в /root/wgobf/<имя>/ и под маску *_awg[23].conf не попадают.
 #
 # state (KEY=VAL): PORT WG_PORT KEY MASKING ALLOW_CLEAN NET MTU DNS ENDPOINT SERVER_PUB
@@ -11389,7 +11389,7 @@ _wgobf_route_label() {  # маршрут → «через …»
 _wgobf_route_why() {  # маршрут
   local sub="${1#*:}"
   [[ "$1" == *:* ]] || sub=""
-  # Туннели включаются только при сервере AWG (их маршруты — от awg0): без него
+  # Туннели включаются только при сервере AWG (их маршруты — от ${AWG_IF}): без него
   # выход приняли бы, а включить туннель было бы нельзя
   if [[ "${1%%:*}" =~ ^(warp|xray|exits)$ ]] && ! server_exists; then
     echo "Туннели работают только вместе с сервером AWG — сначала создай его (Сервер → Создать сервер)"; return 1
@@ -12706,7 +12706,7 @@ backup_create() {
     sleep 1
   done
   mkdir -p "$dir" && chmod 700 "$BACKUP_DIR" "$dir"
-  if [[ -f "$SERVER_CONF" ]]; then cp -a "$SERVER_CONF" "$dir/awg0.conf"; n=$((n + 1)); ok "Сервер: awg0.conf"
+  if [[ -f "$SERVER_CONF" ]]; then cp -a "$SERVER_CONF" "$dir/${AWG_IF}.conf"; n=$((n + 1)); ok "Сервер: ${AWG_IF}.conf"
   else warn "Серверного конфига нет"; fi
   while IFS= read -r f; do cp -a "$f" "$dir/"; n=$((n + 1)); done < <(client_files)
   (( n > 1 )) && ok "Клиентов: $((n - 1))"
@@ -12855,8 +12855,8 @@ backup_pack() {  # путь
   PACK_PATH="$out/$name"
 }
 
-# Каталог с awg0.conf из любого бэкапа: каталог полного бэкапа, его архив,
-# авто-бэкап (пути от корня) или архив бота прежних версий (awg0.conf + clients/).
+# Каталог с ${AWG_IF}.conf из любого бэкапа: каталог полного бэкапа, его архив,
+# авто-бэкап (пути от корня) или архив бота прежних версий (${AWG_IF}.conf + clients/).
 # Зашифрованный — пароль из файла RESTORE_PASS (присланный), затем свой; не
 # подошёл — код 4.
 RESTORE_SRC="" RESTORE_PASS=""
@@ -12864,7 +12864,7 @@ _restore_prepare() {
   local src="$1" tmp d
   RESTORE_SRC=""
   if [[ -d "$src" ]]; then
-    [[ -f "$src/awg0.conf" ]] || { err "В бэкапе нет awg0.conf"; return 1; }
+    [[ -f "$src/${AWG_IF}.conf" ]] || { err "В бэкапе нет ${AWG_IF}.conf"; return 1; }
     RESTORE_SRC="$src"; return 0
   fi
   [[ -f "$src" ]] || { err "Нет файла $src"; return 1; }
@@ -12878,29 +12878,29 @@ _restore_prepare() {
     src="$tmp/dec.tar.gz"
   fi
   py safe-untar "$src" "$tmp/x" || { err "Архив не распаковался"; return 1; }
-  if [[ -f "$tmp/x/awg0.conf" ]]; then d="$tmp/x"
-  elif [[ -f "$tmp/x$SERVER_CONF" ]]; then d="$tmp/x"; cp -a "$tmp/x$SERVER_CONF" "$d/awg0.conf"
-  else d=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name awg0.conf -printf '%h\n' | head -1); fi
-  [[ -n "$d" && -f "$d/awg0.conf" ]] || { err "В архиве нет awg0.conf — это не бэкап awg2"; return 1; }
-  # Клиенты у разных форматов лежат по-разному — собираем рядом с awg0.conf
+  if [[ -f "$tmp/x/${AWG_IF}.conf" ]]; then d="$tmp/x"
+  elif [[ -f "$tmp/x$SERVER_CONF" ]]; then d="$tmp/x"; cp -a "$tmp/x$SERVER_CONF" "$d/${AWG_IF}.conf"
+  else d=$(find "$tmp/x" -mindepth 2 -maxdepth 2 -name ${AWG_IF}.conf -printf '%h\n' | head -1); fi
+  [[ -n "$d" && -f "$d/${AWG_IF}.conf" ]] || { err "В архиве нет ${AWG_IF}.conf — это не бэкап awg2"; return 1; }
+  # Клиенты у разных форматов лежат по-разному — собираем рядом с ${AWG_IF}.conf
   find "$tmp/x" -name '*_awg[23].conf' ! -path "$d/*_awg[23].conf" -exec cp -a {} "$d/" \;
   RESTORE_SRC="$d"
 }
 
 _restore_awg_files() {  # каталог бэкапа
   local src="$1" f keep
-  install -D -m 600 "$src/awg0.conf" "$SERVER_CONF"
-  # Конфиги клиентов, которых нет в восстановленном awg0.conf, иначе остаются
+  install -D -m 600 "$src/${AWG_IF}.conf" "$SERVER_CONF"
+  # Конфиги клиентов, которых нет в восстановленном ${AWG_IF}.conf, иначе остаются
   # сиротами: видны в «Показать конфиг», занимают имя и попадают в архив.
   # Конфиги пиров, которые в ${AWG_IF} есть, не трогаем: бэкап мог прийти без них.
-  # awg0.conf не разобрался — не трогаем ничего: пустой список стёр бы всех.
+  # ${AWG_IF}.conf не разобрался — не трогаем ничего: пустой список стёр бы всех.
   if keep=$(clients_tsv | cut -f1 | tr '\n' ' '); then
     keep=" $keep "
     for f in "$CLIENT_DIR"/*_awg[23].conf; do
       [[ -f "$f" && "$keep" != *" $(client_name_of "$f") "* ]] && rm -f "$f"
     done
   else
-    warn "awg0.conf из бэкапа не разобран — конфиги клиентов на сервере не трогаю"
+    warn "${AWG_IF}.conf из бэкапа не разобран — конфиги клиентов на сервере не трогаю"
   fi
   while IFS= read -r -d '' f; do
     rm -f "$CLIENT_DIR/$(client_name_of "$f")"_awg[23].conf
@@ -13090,7 +13090,7 @@ do_restore() {
   (( c )) || return 0
   src="${list[$((c - 1))]}"
   _restore_ask_pass "$src" || return 1
-  bad=$(py meta-check "$RESTORE_SRC/awg0.conf" 2>/dev/null | awk -F'\t' '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $2}')
+  bad=$(py meta-check "$RESTORE_SRC/${AWG_IF}.conf" 2>/dev/null | awk -F'\t' '{printf "%s%s (%s)", (NR > 1 ? ", " : ""), $1, $2}')
   [[ -n "$bad" ]] && warn "В бэкапе у клиентов повреждены метки: $bad — срок или лимит: клиент будет заблокирован до исправления"
   read_confirm "${R}  Текущий сервер будет заменён. Продолжить? (введи yes): ${N}" || return 0
   [[ -d "$RESTORE_SRC/wgobf/etc" ]] && ask_yes "  В бэкапе есть WG + обфускатор — восстановить? [Y/n]: " y && opts+=(wgobf)
@@ -13140,12 +13140,12 @@ backup_restore() {
 # ═════ amnezia ═════
 # Перенос сервера из Amnezia (Docker): приложение AmneziaVPN ставит AWG в
 # контейнер amnezia-awg2 (AWG 2.0/3.1) или amnezia-awg (старый). Из него
-# берутся ключ сервера, порт, параметры, подсеть и пиры с PSK — awg0 Тулзы
+# берутся ключ сервера, порт, параметры, подсеть и пиры с PSK — ${AWG_IF} Тулзы
 # поднимается ровно таким же, и конфиги клиентов работают без перевыдачи.
 #
 # Контейнер не удаляется, а останавливается: «Вернуть Amnezia» запускает его
 # снова. Всё, что пришло из контейнера, — недоверенные данные: разбор и
-# проверка — в helper (amnezia-scan / amnezia-conf), в awg0.conf попадают
+# проверка — в helper (amnezia-scan / amnezia-conf), в ${AWG_IF}.conf попадают
 # только известные ключи с проверенными значениями.
 #
 # Приватных ключей клиентов на сервере нет — они только у самих клиентов.
@@ -13181,11 +13181,11 @@ amnezia_fetch() {  # контейнер каталог
   [[ "$c" =~ ^amnezia-awg2?$ ]] || return 1
   ( umask 077; mkdir -p "$d" ) || return 1
   chmod 700 "$d"
-  for f in awg0.conf wg0.conf; do
+  for f in ${AWG_IF}.conf wg0.conf; do
     if ( umask 077; _amnezia_cat "$c" "$f" > "$d/$f" ) && [[ -s "$d/$f" ]]; then got=1; break; fi
     rm -f "$d/$f"
   done
-  [[ -n "$got" ]] || { err "В контейнере $c нет конфига сервера ($AMNEZIA_SRC/awg0.conf)"; return 1; }
+  [[ -n "$got" ]] || { err "В контейнере $c нет конфига сервера ($AMNEZIA_SRC/${AWG_IF}.conf)"; return 1; }
   ( umask 077; _amnezia_cat "$c" clientsTable > "$d/clientsTable" ) || true
   # Наружу порт может быть проброшен другим номером — клиенты знают внешний
   ( umask 077
@@ -13197,7 +13197,7 @@ amnezia_fetch() {  # контейнер каталог
 # Версия протокола по ключам конфига — для проверки модуля до переноса.
 _amnezia_proto() {  # каталог
   local f
-  for f in "$1/awg0.conf" "$1/wg0.conf"; do
+  for f in "$1/${AWG_IF}.conf" "$1/wg0.conf"; do
     [[ -f "$f" ]] || continue
     if grep -qE '^[[:space:]]*(RandomTrailers|DisableCookies)[[:space:]]*=' "$f"; then echo 3.1
     elif grep -qE '^[[:space:]]*HeaderProtectionKey[[:space:]]*=' "$f"; then echo 3.0
@@ -13231,7 +13231,7 @@ _amnezia_back() {  # контейнер политика
   docker start "$1" >/dev/null 2>&1 || { err "Контейнер $1 не запустился — docker start $1"; return 1; }
 }
 
-# awg0 поднят и слушает нужный порт.
+# ${AWG_IF} поднят и слушает нужный порт.
 _amnezia_up_ok() { iface_up && [[ "$(awg show "$AWG_IF" listen-port 2>/dev/null)" == "$1" ]]; }
 
 amnezia_migrate() {
@@ -13244,7 +13244,7 @@ amnezia_migrate() {
   proto=$(_amnezia_proto "$d")
   b=$(amnezia_blockers "$proto")
   case "$b" in
-    *server*) err "Сервер Тулзы уже создан — перенос только на сервер без своего awg0 (Сервер → Сбросить сервер)"; _amnezia_state_clear; return 1 ;;
+    *server*) err "Сервер Тулзы уже создан — перенос только на сервер без своего ${AWG_IF} (Сервер → Сбросить сервер)"; _amnezia_state_clear; return 1 ;;
     *components*) err "Сначала установи компоненты: Сервер → Установить компоненты"; _amnezia_state_clear; return 1 ;;
     *proto*) err "Модуль ядра не умеет AWG $proto — обнови модуль (Сервер → Модуль ядра и утилиты)"; _amnezia_state_clear; return 1 ;;
   esac
@@ -13268,25 +13268,25 @@ amnezia_migrate() {
   fi
   mkdir -p "$AWG_DIR" && chmod 700 "$AWG_DIR"
   if ! { printf '%s\n\n' "$sum"; _postup_lines "$net" "$dev"; py amnezia-conf "$d" peers; } | write_file "$SERVER_CONF" 600; then
-    err "awg0.conf не записан"
+    err "${AWG_IF}.conf не записан"
     rm -f "$SERVER_CONF"; _amnezia_back "$c" "$restart"; _amnezia_state_clear; return 1
   fi
-  info "Поднимаю awg0: AWG $proto, порт $port, клиентов: $n"
+  info "Поднимаю ${AWG_IF}: AWG $proto, порт $port, клиентов: $n"
   # shellcheck disable=SC2034  # S_PORT читает server_start_new (UFW)
   S_PORT="$port"
   if ! server_start_new || ! _amnezia_up_ok "$port"; then
-    err "awg0 не поднялся — возвращаю Amnezia"
+    err "${AWG_IF} не поднялся — возвращаю Amnezia"
     awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
-    systemctl disable awg-quick@awg0 &>/dev/null || true
+    systemctl disable awg-quick@${AWG_IF} &>/dev/null || true
     rm -f "$SERVER_CONF"
     _amnezia_back "$c" "$restart" && ok "Amnezia снова работает ($c)"
     _amnezia_state_clear
     return 1
   fi
-  # Копия файлов контейнера (с ключом сервера) больше не нужна: ключ — в awg0.conf,
+  # Копия файлов контейнера (с ключом сервера) больше не нужна: ключ — в ${AWG_IF}.conf,
   # для возврата есть сам контейнер
   [[ "$d" == */amnezia/orig && -d "$d" ]] && rm -rf "$d"
-  log_info "перенос из Amnezia: $c → awg0, AWG $proto, порт $port, клиентов $n"
+  log_info "перенос из Amnezia: $c → ${AWG_IF}, AWG $proto, порт $port, клиентов $n"
   ok "Перенесено из Amnezia: клиентов $n, порт $port/udp, AWG $proto"
   info "Конфиги клиентов прежние — переподключаться не нужно"
   warn "Приложение AmneziaVPN больше не управляет этим сервером (как клиент работает как раньше)"
@@ -13304,7 +13304,7 @@ amnezia_revert() {
     # Клиенты, созданные в Тулзе после переноса, остаются в бэкапе
     backup_create >/dev/null 2>&1 && info "Бэкап сервера Тулзы — в $BACKUP_DIR"
     awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
-    systemctl disable awg-quick@awg0 &>/dev/null || true
+    systemctl disable awg-quick@$AWG_IF &>/dev/null || true
     rm -f "$SERVER_CONF"
   fi
   _amnezia_back "$c" "$restart" || return 1
@@ -13319,7 +13319,7 @@ amnezia_remove() {
   amnezia_migrated || { err "Сначала перенос: удалять можно только перенесённый контейнер"; return 1; }
   c=$(cat "$AMNEZIA_STATE_DIR/container")
   [[ "$c" =~ ^amnezia-awg2?$ ]] || { err "Состояние переноса повреждено"; return 1; }
-  iface_up || { err "awg0 не работает — контейнер не удаляю, пока Тулза не подняла сервер"; return 1; }
+  iface_up || { err "${AWG_IF} не работает — контейнер не удаляю, пока Тулза не подняла сервер"; return 1; }
   if docker inspect "$c" &>/dev/null; then
     docker rm -f "$c" >/dev/null 2>&1 || { err "Контейнер $c не удалён"; return 1; }
   fi
@@ -13354,7 +13354,7 @@ do_amnezia_menu() {
   hdr "Перенос из Amnezia (Docker)"
   if amnezia_migrated; then
     info "Перенос сделан: контейнер $(cat "$AMNEZIA_STATE_DIR/container") остановлен"
-    echo -e "  ${C}1)${N} Вернуть Amnezia ${D}— awg0 Тулзы снимается, контейнер запускается${N}"
+    echo -e "  ${C}1)${N} Вернуть Amnezia ${D}— ${AWG_IF} Тулзы снимается, контейнер запускается${N}"
     echo -e "  ${C}2)${N} Удалить контейнер Amnezia"
     echo -e "  ${W}0)${N} ← Назад"
     read_choice j "${C}  Выбор [0-2]: ${N}" 0 2 0
@@ -14577,7 +14577,7 @@ web_access_set() {
   # С самого сервера (127.0.0.1, ::1) панель открывается всегда
   [[ "$me" == 127.* || "$me" == ::1 ]] && me=""
   if [[ -n "$me" && "$mode" != all ]] && ! _web_access_covers "$([[ "$mode" != ip ]] || echo "$WEB_ACCESS_LIST")" "$me"; then
-    if [[ "$mode" == vpn ]]; then err "Ты зашёл не через VPN ($me) — после этого панель для тебя закроется. Подключись к VPN и открой $(web_vpn_url || echo 'адрес awg0')"
+    if [[ "$mode" == vpn ]]; then err "Ты зашёл не через VPN ($me) — после этого панель для тебя закроется. Подключись к VPN и открой $(web_vpn_url || echo 'адрес ${AWG_IF}')"
     else err "Твой адрес $me не попадает в список — добавь его, иначе панель для тебя закроется"; fi
     return 1
   fi
@@ -14590,7 +14590,7 @@ web_access_set() {
   web_fw_run apply || warn "Файрвол: правило не встало — адреса проверяет сама панель"
   log_info "веб-панель: доступ $mode${WEB_ACCESS_LIST:+ ($WEB_ACCESS_LIST)}"
   ok "Доступ к веб-панели: $(web_access_label)"
-  [[ "$mode" == all ]] || info "Через VPN: $(web_vpn_url || echo 'адрес awg0, порт и путь панели')"
+  [[ "$mode" == all ]] || info "Через VPN: $(web_vpn_url || echo 'адрес ${AWG_IF}, порт и путь панели')"
 }
 
 web_access_menu() {
@@ -15033,7 +15033,7 @@ _antiscan_rule_down() {  # iptables|ip6tables набор
 
 # Выше нашего правила можно только то, что сканер не пропускает: DROP и
 # REJECT (порт WireGuard обфускатора) и правила для своих интерфейсов Тулзы
-# (ACCEPT DNS с awg0) — их трафик и так не из внешних сетей.
+# (ACCEPT DNS с ${AWG_IF}) — их трафик и так не из внешних сетей.
 _antiscan_rule_first() {  # iptables|ip6tables
   "$1" -S INPUT 2>/dev/null | awk -v tag="$ANTISCAN_TAG" -v own=" $OWN_IFACES lo " '
     $1 != "-A" { next }
@@ -15496,7 +15496,7 @@ antiscan_remove() {
 #
 # Как устроено: наборы ipset hash:net и DROP в mangle PREROUTING — раньше
 # FORWARD, где PostUp сервера ставит свой ACCEPT первым (см. dns.sh). Ловит
-# всех, чей трафик сервер пересылает: awg0, обфускатор, контейнеры Amnezia,
+# всех, чей трафик сервер пересылает: ${AWG_IF}, обфускатор, контейнеры Amnezia,
 # клиентов, идущих через WARP, Xray или каскад. Пакеты к адресам самого
 # сервера не трогаются (addrtype LOCAL) — сервер в сети VK остаётся
 # доступным; свой трафик сервера (OUTPUT) — тоже.
@@ -15818,7 +15818,7 @@ vkblock_remove() {
 }
 
 # ═════ rublock ═════
-# РФ мимо VPN: клиенты VPN (awg0 и WG + обфускатор) не ходят через сервер в
+# РФ мимо VPN: клиенты VPN (${AWG_IF} и WG + обфускатор) не ходят через сервер в
 # сети России. Российские сайты и приложения на телефоне с VPN не видят адрес
 # сервера и не могут сдать его как VPN — нужно зарубежному серверу. Российские
 # сервисы у клиентов через VPN не откроются — их пускают мимо туннеля
@@ -15912,7 +15912,7 @@ _rublock_rules_down() {
   return 0
 }
 
-# Правила на месте: набор, метки для awg0 и wgobf0, правило «prohibit»
+# Правила на месте: набор, метки для ${AWG_IF} и wgobf0, правило «prohibit»
 rublock_rules_ok() {
   local dev
   ipset list -n "$RUBLOCK_SET" &>/dev/null || return 1
@@ -16366,7 +16366,7 @@ smtpblock_remove() {
 # банки видят российский адрес, а выход не тратится на них.
 #
 # Как устроено: набор ipset сетей РФ плюс свои адреса «всегда напрямую»,
-# минус «всегда через туннель» (записи nomatch). Пакеты клиентов (awg0,
+# минус «всегда через туннель» (записи nomatch). Пакеты клиентов (${AWG_IF},
 # wgobf0) к этим сетям помечаются в mangle PREROUTING, а правило ip rule
 # с приоритетом 90 — раньше правил туннелей (100-249) — отправляет помеченные
 # в main: туда же, куда идут клиенты без туннеля. Свой трафик сервера и
@@ -16532,7 +16532,7 @@ _rud_rules_down() {
   return 0
 }
 
-# Правила на месте: набор, метки для awg0 и wgobf0, правило маршрутизации
+# Правила на месте: набор, метки для ${AWG_IF} и wgobf0, правило маршрутизации
 # и не строгий rp_filter на аплинке
 rudirect_rules_ok() {
   local dev
@@ -17037,7 +17037,7 @@ _tunfail_emit() {
   write_unit "$TUNFAIL_UNIT" <<EOF
 [Unit]
 Description=AWG Toolza — если туннель упал: клиенты туннелей в режиме «блокировать» не уходят напрямую
-After=network-online.target awg-quick@awg0.service
+After=network-online.target awg-quick@${AWG_IF}.service
 Wants=network-online.target
 
 [Service]
@@ -17238,7 +17238,7 @@ do_uninstall() {
   local del_bot=n del_wgobf=n del_web=n del_self=n del_src=n opts src=() d
   hdr "Удаление AWG Toolza"
   warn "Будет удалено:"
-  echo -e "  ${R}—${N} сервер awg0, его клиенты и автозапуск"
+  echo -e "  ${R}—${N} сервер ${AWG_IF}, его клиенты и автозапуск"
   echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
   echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
   echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"
@@ -18098,7 +18098,7 @@ _api_clients() {
 }
 
 # clients del a,b,c — как «Удалить → Несколько по именам» в меню: копия
-# awg0.conf рядом, затем по одному. data — список удалённых.
+# ${AWG_IF}.conf рядом, затем по одному. data — список удалённых.
 _api_clients_del() {
   local n pub names=() gone=() parts=()
   [[ -n "${1:-}" ]] || { _api_usage "clients del ИМЯ,ИМЯ..."; return; }
@@ -18261,7 +18261,7 @@ _api_traffic() {
       py traffic-daily "$SERVER_CONF" "$TRAFFIC_DB" "$tr" "$name" "$days" > "$API_DATA" ;;
     now)
       # Счётчики прямо сейчас — панель считает по ним живую скорость:
-      # клиенты awg0 и отдельно клиенты WG + обфускатора (wgobf0)
+      # клиенты ${AWG_IF} и отдельно клиенты WG + обфускатора (wgobf0)
       server_exists || { err "Сервер не создан"; return 1; }
       mktmp tr || return 1
       mktmp wtr || return 1
@@ -21459,7 +21459,7 @@ if __name__ == "__main__":
 '
 # CPS_GENERATOR_END v2
 
-_PY_HELPER_SUM=8c3460877fda6bc2
+_PY_HELPER_SUM=c0199a261665154b
 IFS= read -r -d '' _PY_HELPER <<'__AWG2_PY_HELPER__' || true
 """Встроенный помощник awg2: разбор и атомарная правка конфигов, JSON Xray,
 расчёты подсетей, разбор pcap. Вызывается как `py <команда> [аргументы]`.
@@ -21532,7 +21532,7 @@ def write_atomic(path, text, mode=0o600):
         raise
 
 
-# ════════════════════════ awg0.conf ════════════════════════
+# ════════════════════════ ${AWG_IF}.conf ════════════════════════
 # Блок [Peer] может нести служебные комментарии «# ключ=значение»
 # (mimicry, expires, orig_ips, note — последнюю пишет бот). Имя клиента —
 # первый комментарий без «=»: валидатор имён этот знак не пропускает.
@@ -21628,9 +21628,9 @@ def cmd_meta_set(conf, name, key, value):
 # ════════════════════════ Точки входа ════════════════════════
 # Клиент подключается не к серверу напрямую, а через сервер-вход (каскад,
 # проброс порта): в его конфиге Endpoint — адрес входа. Список — метки шапки
-# awg0.conf «# AWG_ENTRY=имя|хост:порт», вход для новых клиентов —
+# ${AWG_IF}.conf «# AWG_ENTRY=имя|хост:порт», вход для новых клиентов —
 # «# AWG_ENTRY_DEFAULT=имя», вход клиента — метка пира «# entry=имя». Всё в
-# awg0.conf — в любом бэкапе вместе с клиентами. Пустое имя — напрямую.
+# ${AWG_IF}.conf — в любом бэкапе вместе с клиентами. Пустое имя — напрямую.
 ENTRY_KEY, ENTRY_DEF = "AWG_ENTRY", "AWG_ENTRY_DEFAULT"
 ENTRY_NAME = re.compile(r"[^\W_][\w .-]{0,23}")
 ENTRY_MAX = 20
@@ -21639,7 +21639,7 @@ HOST_RE = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[
 
 
 def entries_read(head):
-    """Шапка awg0.conf → [(имя, хост:порт)], имя входа по умолчанию."""
+    """Шапка ${AWG_IF}.conf → [(имя, хост:порт)], имя входа по умолчанию."""
     ents, default = [], ""
     for line in head.splitlines():
         if line.lstrip().startswith("["):
@@ -22301,7 +22301,7 @@ class Traffic:
 
     def apply(self, counters, ifindex=""):
         """Прирост счётчиков с прошлого раза — в сегодняшний день. Новый
-        интерфейс (другой ifindex — awg0 пересоздан) или счётчик меньше
+        интерфейс (другой ifindex — ${AWG_IF} пересоздан) или счётчик меньше
         прежнего — отсчёт с нуля. Самый первый проход только запоминает
         счётчики: накопленное до учёта к сегодняшнему дню не относится."""
         if self.fresh and not counters:
@@ -22443,7 +22443,7 @@ def _meta_guard(b, suspend, aip, now, name, release=True):
     → (блок, AllowedIPs, событие или ""). Пустых полей в событиях нет — «-»:
     read с IFS=таб схлопнул бы их. release=False — только блокировать:
     expire-check снимать не должен — исчерпавшего лимит traffic-tick
-    заблокировал бы снова, но уже после того, как awg0 его пропустил."""
+    заблокировал бы снова, но уже после того, как ${AWG_IF} его пропустил."""
     hard = [k for k in bad_meta(b) if k in META_HARD]
     by = peer_meta(b, "blocked_by")
     if hard:
@@ -22705,7 +22705,7 @@ def _wgobf_names(conf):
 
 
 def cmd_traffic_now(conf, transfer, wconf="", wtransfer=""):
-    """Счётчики awg0 сейчас — для живой скорости в панели: время (с долями
+    """Счётчики ${AWG_IF} сейчас — для живой скорости в панели: время (с долями
     секунды) и {имя: [приём, отдача]}; клиенты WG + обфускатора (wgobf0) —
     отдельно в wpeers, имена у них свои. Только чтение, база трафика не трогается."""
     _, peers = split_peers(read(conf))
@@ -24420,7 +24420,7 @@ def _first_ip(value):
 
 
 def cmd_clients_json(conf, dump, client_dir, warp, xray, exits, db=""):
-    """Клиенты awg0 со статистикой `awg show dump`, туннелями и трафиком за
+    """Клиенты ${AWG_IF} со статистикой `awg show dump`, туннелями и трафиком за
     месяц и по лимиту — для бота."""
     head, peers = split_peers(read(conf))
     entries = dict(entries_read(head)[0])
@@ -25742,7 +25742,7 @@ def amnezia_model(conf_text, table_text, host_port=""):
 
 def _amn_load(dir_):
     conf = ""
-    for n in ("awg0.conf", "wg0.conf"):
+    for n in ("${AWG_IF}.conf", "wg0.conf"):
         f = os.path.join(dir_, n)
         if os.path.isfile(f):
             conf = read(f)
@@ -25769,7 +25769,7 @@ def cmd_amnezia_scan(dir_, container="", running="0", blockers="", notes=""):
                       "blockers": [b for b in blockers.split(",") if b]}, ensure_ascii=False))
 
 
-AMN_BLOCK = {"server": "сервер Тулзы уже создан — перенос только на сервер без своего awg0",
+AMN_BLOCK = {"server": "сервер Тулзы уже создан — перенос только на сервер без своего ${AWG_IF}",
              "components": "сначала установи компоненты (Сервер → Установить компоненты)",
              "proto": "модуль ядра не умеет эту версию AWG — обнови модуль"}
 
@@ -25886,5 +25886,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=7573ce9c076f13b6
+_BUILD_SUM=70965dda2dee7eda
 main "$@"
