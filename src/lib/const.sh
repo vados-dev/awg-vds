@@ -173,25 +173,38 @@ T2S_ADDR="10.1.1.1/24"
 T2S_UNIT="${AWG_IF}-tun2socks.service"
 T2S_ROUTING_SCRIPT="/usr/local/bin/${AWG_IF}-tun2socks-routing.sh"
 
-EXITS_DIR="${AWG_CONF_DIR}/exits"
+EXITS_DIR="${AWG_DIR}"
 EXITS_PEERS="$EXITS_DIR/exits_peers.list"
 EXITS_STATE="$EXITS_DIR/exits_state"
-EXITS_UNIT="${AWG_IF}-exits-routing.service"
-EXITS_SCRIPT="/usr/local/bin/${AWG_IF}-exits-routing.sh"
+EXITS_UNIT="awg-exits-routing.service"
+EXITS_SCRIPT="/usr/local/bin/awg-exits-routing.sh"
 # Сторож exit-нод: проба через ноду раз в 30 с; упала — 3 провала подряд
 # (интерфейс пропал — сразу), вернулась — 2 удачи. Состояние — в /run: после
 # перезагрузки ноды проверяются заново, а не числятся упавшими по старой памяти
-EXITS_HEALTH_DIR="/run/${AWG_IF}-exits-health" EXITS_LOCK="/run/${AWG_IF}-exits.lock"
-EXITS_HEALTH_LOG="/var/log/${AWG_IF}-exits-health.log"
-EXITS_HEALTH_UNIT="${AWG_IF}-exits-health.service" EXITS_HEALTH_TIMER="${AWG_IF}-exits-health.timer"
+EXITS_HEALTH_DIR="/run/awg-exits-health" EXITS_LOCK="/run/${AWG_IF}-exits.lock"
+EXITS_HEALTH_LOG="/var/log/awg-exits-health.log"
+EXITS_HEALTH_UNIT="awg-exits-health.service" EXITS_HEALTH_TIMER="awg-exits-health.timer"
 EXITS_HC_FAILS=3 EXITS_HC_OKS=2 EXITS_HC_TARGETS="1.1.1.1 8.8.8.8"
 EXITS_HC_URL="http://cp.cloudflare.com/generate_204"
 
 # ── Срок действия клиентов ────────────────────────────────
-EXPIRE_BIN="/usr/local/bin/${AWG_IF}-expire-check"
-EXPIRE_STATE_DIR="/var/lib/${AWG_IF}-expire"
-EXPIRE_LOG="/var/log/${AWG_IF}-expire.log"
+EXPIRE_BIN="/usr/local/bin/awg-expire-check"
+EXPIRE_STATE_DIR="/var/lib/awg-expire"
+EXPIRE_LOG="/var/log/awg-expire.log"
 EXPIRE_SUSPEND_IP="127.0.0.2/32"
+
+# DNS в конфигах клиентов (AWG и WG + обфускатор) — тот же список в боте
+# (ui.CLIENT_DNS) и в панели (CLIENT_DNS); первый — по умолчанию
+CLIENT_DNS=(
+  "Cloudflare|1.1.1.1, 1.0.0.1"
+  "Google|8.8.8.8, 8.8.4.4"
+  "Quad9|9.9.9.9, 149.112.112.112"
+  "DNS4EU|86.54.11.1, 86.54.11.13"
+  "OpenDNS|208.67.222.222, 208.67.220.220"
+  "AdGuard|94.140.14.14, 94.140.15.15"
+  "Control D|76.76.2.0, 76.76.10.0"
+)
+
 TRAFFIC_DB="$STATE_DIR/traffic.json"          # трафик клиентов по дням (таймер сроков)
 
 # ── WG + обфускатор ───────────────────────────────────────
