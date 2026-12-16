@@ -23,14 +23,41 @@ API_ARGS=()
 
 # ── JSON ──────────────────────────────────────────────────
 # Строка для py json-kv: «ключ[:тип]<TAB>значение». Типы: n число, b да/нет,
-# j готовый JSON, f содержимое файла; без типа — строка.
+# j готовый JSON, f содержимое файла; без типа — строка; списки — _kvl, _kvr.
 _kv() { printf '%s\t%s\n' "$1" "${2//[$'\n\r']/ }"; }
+# Список и таблица из stdin — одной строкой для json-kv (элементы через \x1f):
+# JSON соберёт тот же Python, что и ответ. Через «:j "$(… | py json-list)"»
+# каждый список стоил отдельного запуска Python — на слабом VPS ~0,1 с
+_kvl() {  # ключ < строки → список непустых строк
+  local kv_lines=() IFS=$'\x1f'
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  printf '%s:L\t%s\n' "$1" "${kv_lines[*]}"
+}
+_kvr() {  # ключ колонка[:тип]... < строки TSV → список объектов (как py json-rows)
+  local k="$1" c kv_lines=() IFS=,
+  shift; c="$*"
+  mapfile -t kv_lines
+  kv_lines=("${kv_lines[@]//[$'\r\x1f']/}")
+  IFS=$'\x1f'
+  printf '%s:R=%s\t%s\n' "$k" "$c" "${kv_lines[*]}"
+}
 _b() { if "$@" &>/dev/null; then echo 1; else echo 0; fi; }
 # Счётчик из файла или вывода команды: не число (нет интерфейса) — 0
 _n() { local v; v=$("$@" 2>/dev/null | head -1); [[ "$v" =~ ^[0-9]+$ ]] && echo "$v" || echo 0; }
-api_obj() { py json-kv > "$API_DATA"; }
-api_rows() { py json-rows "$@" > "$API_DATA"; }
-api_list() { py json-list > "$API_DATA"; }
+# Данные команды — строки как есть, с заголовком «#awg2-defer»: JSON из них
+# соберёт ответ (py api-envelope) тем же запуском Python. Отдельный Python на
+# данные стоил на слабом VPS ~0,1 с на команду, в пакете — на каждую
+_api_defer() {  # преобразователь [аргументы] < строки → $API_DATA
+  local IFS=$'\t' l
+  {
+    printf '#awg2-defer\t%s\n' "$*"
+    while IFS= read -r l || [[ -n "$l" ]]; do printf '%s\n' "$l"; done
+  } > "$API_DATA"
+}
+api_obj() { _api_defer json-kv; }
+api_rows() { _api_defer json-rows "$@"; }
+api_list() { _api_defer json-list; }
 
 _api_usage() { err "Использование: awg2 api $*"; return 2; }
 
@@ -83,6 +110,7 @@ _api_ts() {
 # ── Сводка ────────────────────────────────────────────────
 _api_status() {
   local n=0
+  _api_ro_prefetch units markers
   os_detect
   # Адрес сервера — здесь, в этой оболочке: внутри $(…) ниже кэш public_ip_cached
   # не сохраняется, и без этого адрес узнавался дважды (ip и endpoint)
@@ -90,7 +118,8 @@ _api_status() {
   update_check_async || true
   upstream_refresh_async || true
   country_refresh_async || true
-  server_exists && n=$(clients_tsv | grep -c . || true)
+  # Число клиентов — по секциям [Peer], без разбора конфига Python'ом
+  server_exists && n=$(grep -ciE '^[[:space:]]*\[[[:space:]]*peer[[:space:]]*\][[:space:]]*(#.*)?$' "$SERVER_CONF" || true)
   {
     _kv version "$VERSION_SHOW"; _kv api:n "$API_VERSION"
     _kv channel "$UPDATE_CHANNEL"; _kv update "$(update_available || true)"
@@ -152,6 +181,7 @@ _api_server() {
   shift || true
   case "$a" in
     info)
+      _api_ro_prefetch markers
       # Поддержка 3.1 — из кэша (модуль, tools и сборка в памяти не менялись):
       # server info зовут почти все экраны бота и панели, а проба на сервере
       # 2.0 — это пробный интерфейс на каждый вызов. Сервера ещё нет — мастеру
@@ -192,8 +222,8 @@ _api_server() {
             _kv proto "$(server_proto)"; _kv mtu:n "$(conf_iface_get MTU)"
             _kv clients:n "$(client_files | grep -c . || true)"
             while IFS=$'\t' read -r k v; do _kv "values.$k" "$v"; done <<< "$PARAMS_KEYS"
-            _kv errors:j "$(py json-list <<< "$PARAMS_ERR")"; _kv warnings:j "$(py json-list <<< "$PARAMS_WARN")"
-            _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+            _kvl errors <<< "$PARAMS_ERR"; _kvl warnings <<< "$PARAMS_WARN"
+            _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
           } | api_obj ;;
         gen)
           [[ "${1:-pro}" =~ ^(lite|pro)$ ]] || { _api_usage "server params gen [lite|pro]"; return; }
@@ -202,7 +232,7 @@ _api_server() {
             while IFS=$'\t' read -r k v; do [[ -n "$k" ]] && _kv "values.$k" "$v"; done <<< "$PARAMS_GEN"; } | api_obj ;;
         set)
           server_params_set "$@" || return 1
-          { _kv changed:j "$(py json-list <<< "$PARAMS_CHANGED")"; _kv breaking:j "$(py json-list <<< "$PARAMS_BREAKING")"
+          { _kvl changed <<< "$PARAMS_CHANGED"; _kvl breaking <<< "$PARAMS_BREAKING"
             _kv clients:n "$PARAMS_CLIENTS"; } | api_obj ;;
         *) _api_usage "server params [check|gen [lite|pro]|set [force]] [Ключ=значение...]" ;;
       esac ;;
@@ -230,7 +260,7 @@ _api_module() {
   case "$a" in
     report)
       {
-        _kv kernel "$(uname -r)"; _kv kernels:j "$(installed_kernels | py json-list)"
+        _kv kernel "$(uname -r)"; installed_kernels | _kvl kernels
         _kv module "$(mod_tag)"; _kv tools "$(tools_tag)"; _kv loaded:b "$(_b mod_loaded)"
         _kv module_update "$(mod_update_available)"; _kv tools_update "$(tools_update_available)"
         _kv module_latest "$(upstream_latest mod)"; _kv tools_latest "$(upstream_latest tools)"
@@ -248,7 +278,8 @@ _api_module() {
       ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)" ;;
     tags)
       upstream_tags "$MOD_REPO" | head -15 | api_list
-      [[ -s "$API_DATA" && "$(cat "$API_DATA")" != "[]" ]] || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
+      # Пустой список — только заголовок данных
+      (( $(grep -c . "$API_DATA") > 1 )) || { err "Список тегов не получен (нет доступа к github.com)"; return 1; } ;;
     update)
       local tag="" force=""
       for f in "$@"; do if [[ "$f" == force ]]; then force=force; else tag="$f"; fi; done
@@ -1316,7 +1347,8 @@ _api_job_start() {
   if _api_wants_stdin "$@"; then _api_stdin; cp "$API_IN" "$dir/stdin"; fi
   : > "$dir/log"
   unit=$(_api_job_unit "$id")
-  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"; } | py json-kv > "$dir/meta.json"
+  { _kv id "$id"; _kv cmd "$*"; _kv started:n "$(date +%s)"; _kv unit "$unit"
+    _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | py json-kv > "$dir/meta.json"
   [[ -n "${AWG2_UPDATE_CHANNEL:-}" ]] && envs+=("--setenv=AWG2_UPDATE_CHANNEL=$AWG2_UPDATE_CHANNEL")
   if command -v systemd-run &>/dev/null \
      && systemd-run --unit="$unit" --collect --quiet --description="awg2: $*" ${envs[@]+"${envs[@]}"} \
@@ -1327,8 +1359,45 @@ _api_job_start() {
     setsid "$API_SELF" api job run "$id" </dev/null &>/dev/null 8>&- &
     echo "$!" > "$dir/pid"
   fi
-  { _kv id "$id"; _kv unit "$unit"; } | api_obj
+  { _kv id "$id"; _kv unit "$unit"; _kv cancel:b "$(_b _api_job_cancellable "$@")"; } | api_obj
   ok "Задача $id: $*"
+}
+
+# Задачи, которые можно прервать без вреда: поиск и диагностика ничего не
+# меняют, пока ищут (найденное применяется одним коротким шагом в конце).
+# Установку, обновление, сборку модуля посреди работы не рвём.
+_api_job_cancellable() {
+  case "${1:-} ${2:-}" in
+    "warp endpoint"|"warp obfs"|"diag domains"|"diag sniff"|"xray diag") return 0 ;;
+  esac
+  return 1
+}
+
+# Отменить задачу: весь её процесс с детьми (warpscout, tcpdump) — юнит
+# systemd или группа процессов setsid. Итог — «Отменено», если она не
+# успела закончиться сама.
+_api_job_stop() {
+  local id="$1" dir="$API_JOBS/$1" args=() pid i
+  [[ "$id" =~ ^[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$ && -d "$dir" ]] || { err "Задачи ${id:-?} нет"; return 1; }
+  [[ -f "$dir/result.json" ]] || ! _api_job_active "$id" || {
+    mapfile -d '' -t args < "$dir/cmd" 2>/dev/null
+    _api_job_cancellable ${args[@]+"${args[@]}"} || { err "Эту задачу не прервать без вреда — дождись конца"; return 1; }
+    if [[ -f "$dir/pid" ]]; then
+      pid=$(cat "$dir/pid")
+      kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null
+    else
+      systemctl stop "$(_api_job_unit "$id")" 2>/dev/null
+    fi
+    for i in 1 2 3 4 5 6 7 8 9 10; do _api_job_active "$id" || break; sleep 0.5; done
+    _api_job_active "$id" && [[ -f "$dir/pid" ]] && kill -KILL -- "-$pid" 2>/dev/null
+    if [[ ! -f "$dir/result.json" ]]; then
+      echo "  ▲ Отменено" >> "$dir/log"
+      printf '%s\n' '{"ok": false, "rc": 130, "data": null, "log": "", "error": "Отменено"}' | write_file "$dir/result.json" 600
+    fi
+    ok "Задача $id отменена"
+    return 0
+  }
+  info "Задача $id уже закончилась"
 }
 
 _api_job_active() {  # id → 0, если задача ещё выполняется
@@ -1357,8 +1426,103 @@ _api_job() {
         [[ -f "$API_JOBS/$d/result.json" ]] || ! _api_job_active "$d" || active+=("$d")
       done
       py api-jobs "$API_JOBS" ${active[@]+"${active[@]}"} > "$API_DATA" ;;
-    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list" ;;
+    stop) _api_job_stop "$id" ;;
+    *) _api_usage "job start КОМАНДА...|status ID [СМЕЩЕНИЕ]|list|stop ID" ;;
   esac
+}
+
+# ── Пакет ─────────────────────────────────────────────────
+# Несколько читающих команд за один запуск: awg2 api batch КОМАНДА -- КОМАНДА...
+# Запуск awg2 (разбор скрипта, обслуживание, Python для ответа) дороже самих
+# сводок: на одноядерном VPS обзор из 8 отдельных вызовов ждал 4,6 с, из них
+# 3,4 с — запуски. В пакете это раз на всех; команды идут параллельно, каждая
+# в своей копии процесса — со своими данными, журналом и временными файлами.
+# data — список ответов в том же виде, что у отдельных вызовов.
+# Команды пакета — подряд в BATCH_ARGS, k-я — с BATCH_OFF[k], BATCH_LEN[k] слов
+BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+_api_batch_cmds() {
+  local a i=0 start=0
+  BATCH_ARGS=() BATCH_OFF=() BATCH_LEN=()
+  for a in "$@" --; do
+    if [[ "$a" == -- ]]; then
+      (( i > start )) && { BATCH_OFF+=("$start"); BATCH_LEN+=("$(( i - start ))"); }
+      start=$i
+    else
+      BATCH_ARGS+=("$a"); i=$(( i + 1 ))
+    fi
+  done
+}
+
+_api_batch_readonly() {  # пакет — без очереди, только если в нём одно чтение
+  local k args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || return 0     # пустой — подсказка сразу, очередь не нужна
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    [[ "${args[0]}" == batch ]] && return 1
+    _api_readonly "${args[@]}" || return 1
+  done
+}
+
+_api_batch() {
+  local dir k n rc triples=() args=()
+  _api_batch_cmds "$@"
+  (( ${#BATCH_OFF[@]} )) || { _api_usage "batch КОМАНДА [аргументы] [-- КОМАНДА...]"; return; }
+  _api_batch_readonly "$@" || { err "В пакете — только читающие команды"; return 2; }
+  mktmp dir -d || return 1
+  # Службы и метки конфига — один раз на все команды пакета; сводка и server
+  # info вместе — и ядро с модулем (иначе обе считали бы его сами); статусы
+  # Xray и WARP — и список клиентов
+  local need=(markers) all=" ${BATCH_ARGS[*]} "
+  [[ "$all" == *" status "* || "$all" == *" tunnels status "* || "$all" == *" exits status "* || "$all" == *" warp status "* ]] \
+    && need+=(units)
+  [[ "$all" == *" xray status "* || "$all" == *" warp status "* ]] && need+=(clients)
+  [[ "$all" == *" status "* && "$all" == *" server info "* ]] && need+=(kernel)
+  [[ "$all" == *" wgobf "* ]] && need+=(wgobf)
+  _api_ro_prefetch "${need[@]}"
+  for k in "${!BATCH_OFF[@]}"; do
+    args=("${BATCH_ARGS[@]:${BATCH_OFF[$k]}:${BATCH_LEN[$k]}}")
+    (
+      _TMP_PATHS=(); trap _cleanup_tmp EXIT       # свои временные файлы — свои, общие не трогать
+      API_DATA="$dir/$k.data"; : > "$API_DATA"
+      exec >"$dir/$k.log" 2>&1
+      api_dispatch "${args[@]}"
+      echo "$?" > "$dir/$k.rc"
+    ) &
+  done
+  wait
+  for (( n = 0; n < ${#BATCH_OFF[@]}; n++ )); do
+    rc=1; read -r rc 2>/dev/null < "$dir/$n.rc"
+    triples+=("${rc:-1}" "$dir/$n.data" "$dir/$n.log")
+  done
+  # Список ответов собирает тот же Python, что и весь ответ (api-envelope)
+  _api_defer batch-env "${triples[@]}" < /dev/null
+}
+
+# ── Где время у команды ───────────────────────────────────
+# awg2 api profile КОМАНДА... — та же читающая команда под трассировкой bash;
+# data: всё время, функции по времени (вместе с вложенными) и самые долгие
+# шаги — только имя программы и функция, без аргументов (там бывают адреса и
+# имена). Трассировка сама замедляет в 1,5–2 раза: важен порядок, не цифры
+_api_profile() {
+  local tr out rc t0
+  (( $# )) || { _api_usage "profile КОМАНДА [аргументы]"; return; }
+  [[ "$1" == profile || "$1" == batch ]] && { err "profile — одна команда"; return 2; }
+  _api_readonly "$@" || { err "profile — только читающие команды"; return 2; }
+  mktmp tr || return 1
+  mktmp out || return 1
+  t0=$EPOCHREALTIME
+  (
+    _TMP_PATHS=(); trap _cleanup_tmp EXIT
+    API_DATA="$out"
+    exec 9>"$tr" >/dev/null 2>&1
+    BASH_XTRACEFD=9
+    PS4='+${EPOCHREALTIME} ${FUNCNAME[*]}|'
+    set -x
+    api_dispatch "$@"
+  )
+  rc=$?
+  py trace-profile "$tr" "$t0" "$EPOCHREALTIME" "$rc" > "$API_DATA"
 }
 
 # ── Диспетчер ─────────────────────────────────────────────
@@ -1366,6 +1530,8 @@ _api_job() {
 # пока задача собирает модуль.
 _api_readonly() {
   local a="${1:-}" b="${2:-}" c="${3:-}"
+  [[ "$a" == batch ]] && { _api_batch_readonly "${@:2}"; return; }
+  [[ "$a" == profile ]] && { [[ "$b" != profile && "$b" != batch ]] && _api_readonly "${@:2}"; return; }
   # Разделы, где всё — чтение (задача job start сама идёт через замок, когда запустится)
   case "$a" in status|version|help|mimicry|log|job|diag) return 0 ;; esac
   # Дальше — точные команды по словам, а не маски по строке: лишнее слово в
@@ -1381,7 +1547,7 @@ _api_readonly() {
   case "$a $b" in
     "server info"|"module report"|"module tags"|"module check"|"module backups"|"clients "|"clients list"|\
     "client conf"|"traffic daily"|"traffic now"|"backup list"|"backup inspect"|"backup pack"|"tunnels "|"tunnels status"|\
-    "tunnels clients"|"warp status"|"warp probe"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
+    "tunnels clients"|"warp status"|"warp probe"|"warp countries"|"xray status"|"xray probe"|"xray diag"|"t2s status"|"exits status"|"cascade list"|\
     "cascade diag"|"dns status"|"wgobf status"|"wgobf clients"|"wgobf presets"|"update status"|"update check"|"update changelog"|\
     "bot status"|"cert "|"cert status"|"cert find"|"web status"|"antiscan status"|"amnezia "|"amnezia status"|\
     "amnezia scan"|"vkblock "|"vkblock status"|"rublock "|"rublock status"|"smtpblock "|"smtpblock status"|"entry "|"entry list"|"rudirect "|"rudirect status"|"diag route") return 0 ;;
@@ -1395,6 +1561,12 @@ _api_lock() {
   local wait="${API_LOCK_WAIT:-20}" holder
   mkdir -p "$STATE_DIR" || { err "Не удалось создать каталог блокировки API"; return 73; }
   exec 8>>"$API_LOCK" || { err "Не удалось открыть файл блокировки API"; return 73; }
+  # Занято — сказать, чего ждём: задача иначе молча стоит на «запускаю…»,
+  # пока не закончится прошлая (поиск WARP идёт минуты)
+  if ! flock -n 8; then
+    holder=$(cat "$API_LOCK.info" 2>/dev/null)
+    (( wait > 5 )) && info "Жду, пока закончится другая операция${holder:+: $holder}..."
+  fi
   if ! flock -w "$wait" 8; then
     exec 8>&-
     holder=$(cat "$API_LOCK.info" 2>/dev/null)
@@ -1442,6 +1614,8 @@ api_dispatch() {
     uninstall) _api_uninstall "$@" ;;
     log) _api_log "$@" ;;
     job) _api_job "$@" ;;
+    batch) _api_batch "$@" ;;
+    profile) _api_profile "$@" ;;
     help)
       echo "Разделы: status server module clients client mimicry traffic diag backup tunnels warp xray t2s"
       echo "         exits cascade entry dns wgobf update bot cert web antiscan vkblock rublock smtpblock rudirect amnezia country uninstall log job version"
@@ -1465,7 +1639,7 @@ _api_job_prepare() {
 
 api_main() {
   local rc=0 envelope
-  AUTO=1 API_MODE=1
+  AUTO_MODE=1 API_MODE=1
   API_SELF=$(readlink -f "$0")
   API_JOBS="$STATE_DIR/jobs" API_LOCK="$STATE_DIR/api.lock"
   if ! command -v python3 &>/dev/null; then
@@ -1483,7 +1657,12 @@ api_main() {
   # 3 — настоящий stdout для ответа, 4 — настоящий stdin для _api_stdin
   exec 3>&1 4<&0 >>"$API_LOG" 2>&1 </dev/null
   update_channel_init
-  if ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
+  if [[ "${API_ARGS[0]:-} ${API_ARGS[1]:-}" =~ ^job\ (status|list|stop)$ ]]; then
+    # Опрос задачи — раз в полторы секунды, пока она идёт: без обслуживания
+    # (служебные скрипты, сторожа). Иначе сразу после обновления awg2 каждый
+    # опрос перегенерировал бы скрипты, и шкала стояла бы до самого конца
+    api_dispatch "${API_ARGS[@]}" || rc=$?
+  elif ! need_cmds curl:curl iptables:iptables ip:iproute2 ss:iproute2 >/dev/null; then
     err "Не удалось поставить базовые пакеты (curl, iptables, iproute2)"; rc=1
   else
     helpers_refresh || true
@@ -1497,6 +1676,7 @@ api_main() {
     rudirect_watchdog || true
     tunfail_watchdog || true
     if _api_readonly "${API_ARGS[@]}"; then
+      API_RO=1
       api_dispatch "${API_ARGS[@]}" || rc=$?
     else
       _api_lock "${API_ARGS[*]}" || rc=$?
