@@ -5,14 +5,6 @@
 
 [ "$(id -u)" -eq 0 ] || die "Запускайте от root."
 
-#_postup_lines() {
-#    local net="$1" dev="$2"
-#    echo "PostUp =" 2>/dev/null || true
-#    echo "PostDown =" 2>/dev/null || true
-#}
-#readonly -f _postup_lines
-#export -f _postup_lines
-
 write_client_conf() {
   local f="$1" priv="$2" addr="$3" psk="$4" dns="$5" mtu="$6" ep="${7:-}" srv_pub
   srv_pub=$(conf_iface_get PrivateKey | awg pubkey) || return 1
