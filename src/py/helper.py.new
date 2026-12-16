@@ -18,7 +18,6 @@ import time
 import unicodedata
 import urllib.parse
 
-AWG_IF = os.environ.get("AWG_IF", "awg0")
 
 class _Lazy:
     """Модуль, который загружается при первом обращении: большинство команд
