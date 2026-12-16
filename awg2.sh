@@ -30,7 +30,7 @@ ME_SELF="${SELF##*/}"
 ME_CLEAN="${ME_SELF%.*}"
 
 me_name="${0##*/}"
-PROGRAM="${me_name%.*/}"
+PROGRAM="${me_name%.*}"
 ARGS=( "$@" )
 
 DTSTAMP="$(date +'%Y%m%d%H%M')"
@@ -25873,5 +25873,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=599da1930e651d5e
+_BUILD_SUM=976064d69bec5ebf
 main "$@"
