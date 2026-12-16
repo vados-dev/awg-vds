@@ -1153,13 +1153,58 @@ secure_boot_on() {
 }
 
 # ── systemd ───────────────────────────────────────────────
-unit_active()  { systemctl is-active --quiet "$1" 2>/dev/null; }
+# В читающем вызове API (API_RO) состояния служб опрошены заранее, все разом
+# (_ua_prefetch): сводки спрашивают одни и те же службы по нескольку раз и в
+# подпроцессах $(…), где запомненное не возвращается, — а каждый systemctl на
+# слабом VPS стоит десятки миллисекунд
+declare -gA _UA_MEMO=()
+unit_active() {
+  if [[ -n "${API_RO:-}" && -n "${_UA_MEMO[$1]:-}" ]]; then [[ "${_UA_MEMO[$1]}" == active ]]; return; fi
+  systemctl is-active --quiet "$1" 2>/dev/null
+}
+# Читающий вызов: что сводки спрашивают по многу раз — один раз заранее, в этой
+# оболочке (подпроцессы $(…) получают готовое). Только нужное команде:
+# units — службы, markers — метки awg0.conf, kernel — ядро и модуль,
+# clients — имена и адреса клиентов, wgobf — настройки обфускатора и службы
+# его профилей (после units)
+_api_ro_prefetch() {  # units|markers|kernel|clients|wgobf...
+  local w
+  [[ -n "${API_RO:-}" ]] || return 0
+  for w in "$@"; do
+    case "$w" in
+      units) _ua_prefetch ;; markers) _conf_markers_load ;; kernel) _kfacts_load ;; clients) _cni_load ;;
+      wgobf) _wgobf_prefetch ;;
+    esac
+  done
+  return 0
+}
+
+_ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
+  local i units=() states=()
+  [[ -n "${API_RO:-}" ]] || return 0
+  (( ${#_UA_MEMO[@]} )) && return 0
+  units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
+         "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
+         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
+         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+  mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
+  (( ${#states[@]} == ${#units[@]} )) || return 0
+  for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
+}
+_ua_more() {  # служба... → в _UA_MEMO одним systemctl (службы профилей обфускатора)
+  local i states=() units=("$@")
+  [[ -n "${API_RO:-}" ]] && (( ${#units[@]} )) || return 0
+  mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
+  (( ${#states[@]} == ${#units[@]} )) || return 0
+  for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
+}
 unit_enabled() { systemctl is-enabled --quiet "$1" 2>/dev/null; }
 
 # write_unit ИМЯ < содержимое — пишет /etc/systemd/system/ИМЯ и перечитывает.
 write_unit() {
   write_file "/etc/systemd/system/$1" 644 && systemctl daemon-reload
 }
+unit_file_exists() { [[ -f "/etc/systemd/system/$1" ]]; }
 
 # Таймер в состоянии «active (elapsed)» больше не сработает никогда, хотя
 # is-active отвечает «active». Так глох таймер сроков и лимитов (v1.2.0-1.2.2):
@@ -1274,7 +1319,15 @@ ufw_port_state() {  # порт/протокол, как пишет ufw status: 5
   if grep -qE "^$1[[:space:]]+ALLOW" <<< "$out"; then echo open; else echo closed; fi
 }
 
-ufw_status_text() { command -v ufw &>/dev/null && LC_ALL=C ufw status 2>/dev/null; return 0; }
+# В читающем вызове API — с диска, пока те же настройки и правила UFW: их ufw
+# status и показывает (включён ли — ENABLED в ufw.conf, правила — user*.rules)
+UFW_FILES="/etc/ufw/ufw.conf /etc/ufw/user.rules /etc/ufw/user6.rules /etc/default/ufw"
+ufw_status_text() {
+  command -v ufw &>/dev/null || return 0
+  fcache ufw "$UFW_FILES" _ufw_status 2>/dev/null
+  return 0
+}
+_ufw_status() { LC_ALL=C ufw status; }
 
 # Открыть порт службы с сообщением; UFW выключен — молча ничего.
 ufw_open() {  # порт/протокол комментарий
@@ -6014,9 +6067,9 @@ tunnel_peers_forget() {
 # Функции ниже работают и в служебных скриптах (emit_script), поэтому
 # опираются только на константы и базовые помощники.
 RT_FUNCS=(valid_ip valid_cidr conf_iface_get server_net ipt_add ipt_ins ipt_del
-          ipt_del_grep ipt_del_tagged rp_filter_loose rt_fw_up rt_fw_down rt_up rt_down
+          ipt_del_grep ipt_del_tagged rp_filter_loose rt_local_rule rt_fw_up rt_fw_down rt_up rt_down
           rt_rules_clear rt_rules_file rt_fail_name rt_fail_mode rt_fail_route rt_tunnel_on rt_table_live rt_release_held
-          SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
+          RT_LOCAL_PRIO SERVER_CONF AWG_IF WGOBF_IF WGOBF_STATE TUNFAIL_CONF TUNFAIL_LOG WARP_STATE XRAY_STATE
           EXITS_STATE T2S_UNIT T2S_TABLE WARP_TABLE XRAY_TABLE EXITS_TABLE EXITS_TABLE_BASE EXITS_TABLE_MAX)
 
 # ── Если туннель упал ─────────────────────────────────────
@@ -6097,13 +6150,29 @@ rt_rules_file() {  # файл таблица
   return 0
 }
 
-# NAT и FORWARD между ${AWG_IF} и туннелем. Правила помечены «awg2-tun-<dev>».
+# Трафик к самим клиентам VPN (подсети awg0 и wgobf0) — по main, мимо таблиц
+# туннелей: иначе клиент в туннеле не достучится до соседа, а ответ соседу
+# уйдёт в туннель. suppress_prefixlength 0 — маршрут по умолчанию из main не
+# берётся: нет интерфейса клиентов — пакет идёт дальше по правилам, как раньше.
+rt_local_rule() {  # подсеть...
+  local net rules
+  rules=$(ip rule show 2>/dev/null)
+  for net in "$@"; do
+    valid_cidr "$net" || continue
+    [[ "$rules" == *"to $net lookup main suppress_prefixlength 0"* ]] && continue
+    ip rule add to "$net" lookup main suppress_prefixlength 0 priority "$RT_LOCAL_PRIO" || true
+  done
+  return 0
+}
+
+# NAT и FORWARD между awg0 и туннелем. Правила помечены «awg2-tun-<dev>».
 rt_fw_up() {  # устройство [nonat]
   local dev="$1" net wnet tag="awg2-tun-$1"
   net=$(server_net) || return 1
   # Подсеть WG + обфускатора: его MASQUERADE («всё, что не в wgobf0») стоит в конце
   wnet=$(sed -n 's/^NET=//p' "$WGOBF_STATE" 2>/dev/null | head -1)
   valid_cidr "$wnet" || wnet=""
+  rt_local_rule "$net" "$wnet"
   # nonat — устройство должно видеть адреса клиентов (inbound tun Xray
   # выбирает выход клиента по его адресу); клиентам обфускатора — RETURN до их NAT
   if [[ "${2:-}" == nonat ]]; then
@@ -6123,7 +6192,7 @@ rt_fw_up() {  # устройство [nonat]
   # он сам («всё, что не в wgobf0»), здесь — только MSS на обратном пути
   ipt_add -t mangle FORWARD -i "$dev" -o "$WGOBF_IF" -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu -m comment --comment "$tag"
   # Обратная проверка пути для адреса клиента ведёт в таблицу туннеля, а не
-  # на ${AWG_IF} — строгий rp_filter такие пакеты молча дропает.
+  # на awg0 — строгий rp_filter такие пакеты молча дропает.
   rp_filter_loose "$dev" "$AWG_IF" "$WGOBF_IF"
 }
 
@@ -8038,7 +8107,36 @@ cert_state_line() {
 # через любой профиль, смена профиля старый комплект не ломает.
 
 wgobf_installed() { [[ -f "$WGOBF_STATE" && -f "$WGOBF_WG_CONF" ]]; }
-wgobf_get() { sed -n "s/^$1=//p" "$WGOBF_STATE" 2>/dev/null | head -1; }
+# Читающий вызов API (API_RO): настройки — из памяти, state читается раз на
+# вызов. Статус спрашивал их по сотне раз — и каждый раз это sed и head
+wgobf_get() {
+  if [[ -n "${API_RO:-}" ]]; then
+    [[ "${_WGS_ON:-0}" == 1 ]] || _wgobf_state_load
+    [[ -n "$1" && -n "${_WGS[$1]+x}" ]] && printf '%s\n' "${_WGS[$1]}"
+    return 0
+  fi
+  sed -n "s/^$1=//p" "$WGOBF_STATE" 2>/dev/null | head -1
+}
+_WGS_ON=0
+declare -gA _WGS=()
+_wgobf_state_load() {  # как wgobf_get: у повторного ключа — первое значение
+  local l k
+  _WGS=(); _WGS_ON=1
+  [[ -r "$WGOBF_STATE" ]] || return 0
+  while IFS= read -r l || [[ -n "$l" ]]; do
+    [[ "$l" == *=* ]] || continue
+    k=${l%%=*}
+    [[ -n "$k" && -z "${_WGS[$k]+x}" ]] && _WGS[$k]=${l#*=}
+  done < "$WGOBF_STATE"
+  return 0
+}
+# Для статуса: настройки в память этой оболочки, службы профилей — одним systemctl
+_wgobf_prefetch() {
+  local p units=()
+  _wgobf_state_load
+  while IFS= read -r p; do units+=("$(_wgobf_preset_unit "$p")"); done < <(wgobf_presets)
+  _ua_more "${units[@]}"
+}
 
 wgobf_set() {
   mkdir -p "$WGOBF_DIR" && chmod 700 "$WGOBF_DIR"
@@ -8146,6 +8244,17 @@ wgobf_owns_port() {
 
 wgobf_clients() { sed -n 's/^# client=//p' "$WGOBF_WG_CONF" 2>/dev/null || true; }
 wgobf_bin_version() { "$WGOBF_BIN" --help 2>&1 | grep -oE 'Obfuscator v[0-9.]+' | head -1 | awk '{print $2}' || true; }
+# Для статуса: в читающем вызове — запомненная до смены бинаря (установка
+# сверяет настоящую)
+_wgobf_bin_version_ro() {
+  local key k v cache="$STATE_DIR/wgobf_ver"
+  [[ -n "${API_RO:-}" ]] || { wgobf_bin_version; return 0; }
+  key=$(stat -c '%Y:%s:%i' "$WGOBF_BIN" 2>/dev/null) || return 0
+  if read -r k v 2>/dev/null < "$cache" && [[ "$k" == "$key" && -n "$v" ]]; then echo "$v"; return 0; fi
+  v=$(wgobf_bin_version)
+  [[ -n "$v" ]] && mkdir -p "$STATE_DIR" && echo "$key $v" > "$cache" 2>/dev/null
+  echo "$v"
+}
 # Форк собран из закреплённого коммита — метка рядом с программой
 wgobf_ph_ready() { [[ -x "$WGOBF_PH_BIN" && "$(cat "$WGOBF_PH_BIN.commit" 2>/dev/null)" == "$WGOBF_PH_COMMIT" ]]; }
 wgobf_running() { unit_active "$WGOBF_UNIT" && ip link show "$WGOBF_IF" &>/dev/null; }
@@ -8866,18 +8975,52 @@ _wgobf_route_file() {  # warp|xray|exits → список
 }
 
 wgobf_client_ip() {  # ИМЯ → IPv4 без /32 (с IPv6 в строке AllowedIPs — через запятую)
-  local a
-  a=$(_wgobf_peer_allowed "$1")
-  a="${a%%,*}"; a="${a%%[[:space:]]*}"
-  echo "${a%/32}"
+  _wgobf_ips "$(_wgobf_peer_allowed "$1")"; echo "$_WIP4"
 }
 
 wgobf_client_ip6() {  # ИМЯ → IPv6 без /128, если есть
-  local a
-  a=$(_wgobf_peer_allowed "$1")
+  _wgobf_ips "$(_wgobf_peer_allowed "$1")"; [[ -z "$_WIP6" ]] || echo "$_WIP6"
+}
+
+# Строка AllowedIPs → _WIP4 (IPv4 без /32) и _WIP6 (IPv6 без /128 или пусто)
+_wgobf_ips() {
+  local a="$1" b
+  b="${a%%,*}"; b="${b%%[[:space:]]*}"; _WIP4="${b%/32}"; _WIP6=""
   [[ "$a" == *,* ]] || return 0
-  a="${a#*,}"; a="${a//[[:space:]]/}"; a="${a%%,*}"
-  [[ "$a" == *:* ]] && echo "${a%/128}"
+  b="${a#*,}"; b="${b//[[:space:]]/}"; b="${b%%,*}"
+  [[ "$b" == *:* ]] && _WIP6="${b%/128}"
+  return 0
+}
+
+# Для списка клиентов — всё одним проходом, без программ на клиента:
+# _WPP / _WPA — ключ и AllowedIPs по имени (как wgobf_client_pub и
+# _wgobf_peer_allowed: первый блок с «# client=имя»), _WRT — маршрут по
+# адресу (как wgobf_route_of: warp, затем xray, затем exits; первая строка)
+_wgobf_peers_load() {
+  local n p a
+  declare -gA _WPP=() _WPA=()
+  while IFS=$'\x1f' read -r n p a; do   # не табуляция: пустой ключ схлопнул бы поля
+    [[ -n "$n" && -z "${_WPP[$n]+x}" ]] || continue
+    _WPP[$n]=$p; _WPA[$n]=$a
+  done < <(awk '/^# client=/ {n = substr($0, 10); c = (n in seen) ? "" : n; if (c != "") {seen[n] = 1; o[++k] = n}; next}
+      /^\[/ {c = ""; next}
+      c != "" && !(c in gp) && /^PublicKey[ \t]*=/ {s = $0; sub(/^PublicKey[ \t]*=[ \t]*/, "", s); p[c] = s; gp[c] = 1}
+      c != "" && !(c in ga) && /^AllowedIPs[ \t]*=/ {s = $0; sub(/^AllowedIPs[ \t]*=[ \t]*/, "", s); a[c] = s; ga[c] = 1}
+      END {for (i = 1; i <= k; i++) printf "%s\037%s\037%s\n", o[i], p[o[i]], a[o[i]]}' "$WGOBF_WG_CONF" 2>/dev/null)
+  return 0
+}
+_wgobf_routes_load() {
+  local k f line ip
+  declare -gA _WRT=()
+  for k in warp xray exits; do
+    case "$k" in warp) f="$WARP_PEERS.wgobf" ;; xray) f="$XRAY_PEERS.wgobf" ;; *) f="$EXITS_PEERS.wgobf" ;; esac
+    [[ -r "$f" ]] || continue
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      ip=${line%%|*}
+      [[ -n "$ip" && -z "${_WRT[$ip]+x}" ]] || continue
+      if [[ "$line" == *"|"* ]]; then _WRT[$ip]="$k:${line#*|}"; else _WRT[$ip]=$k; fi
+    done < "$f"
+  done
   return 0
 }
 
@@ -9247,6 +9390,26 @@ _wgobf_preset_clients() {  # профиль
   return 0
 }
 
+# Профили всех клиентов одним проходом: _WCP[имя] — как wgobf_client_preset,
+# _WPC[профиль] — сколько клиентов (статус считал по проходу на профиль)
+_wgobf_client_presets() {
+  local name p
+  local -A ok=([main]=1)
+  declare -gA _WCP=() _WPC=()
+  [[ -z "${API_RO:-}" || "${_WGS_ON:-0}" == 1 ]] || _wgobf_state_load
+  while IFS= read -r p; do ok[$p]=1; done < <(wgobf_presets)
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    p=""
+    if [[ "$name" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+      if [[ -n "${API_RO:-}" && "${_WGS_ON:-0}" == 1 ]]; then p=${_WGS[C_$name]:-}; else p=$(wgobf_get "C_$name"); fi
+    fi
+    [[ -n "$p" && -n "${ok[$p]:-}" ]] || p=main
+    _WCP[$name]=$p; _WPC[$p]=$(( ${_WPC[$p]:-0} + 1 ))
+  done < <(wgobf_clients)
+  return 0
+}
+
 # Ключ обфускатора — общий для профиля: после смены его клиенты отключаются,
 # пока не получат новый комплект. Ключи WireGuard не меняются.
 wgobf_rotate_key() {  # [профиль]
@@ -9539,11 +9702,7 @@ wgobf_install() {
   echo -e "  ${D}Клиенты без обфускатора (iOS) могут подключаться обычным WireGuard —${N}"
   echo -e "  ${D}но такой трафик DPI видит как WireGuard.${N}"
   clean=0; ask_yes "  Пускать клиентов без обфускатора? [y/N]: " n && clean=1
-  echo -e "  ${C}1)${N} Cloudflare"
-  echo -e "  ${C}2)${N} Google"
-  echo -e "  ${C}3)${N} Quad9"
-  read_choice c "${C}  DNS клиентов [1-3] (Enter = 1): ${N}" 1 3 1
-  case "$c" in 2) dns="8.8.8.8, 8.8.4.4" ;; 3) dns="9.9.9.9, 149.112.112.112" ;; *) dns="1.1.1.1, 1.0.0.1" ;; esac
+  _pick_client_dns dns
   read_line first "${C}  Имя первого клиента (Enter = client1): ${N}"
   first="${first// /}"
   wgobf_install_opts "endpoint=$ep" ${port:+"port=$port"} "masking=$mask" "clean=$clean" "dns=$dns" "client=${first:-client1}" \
@@ -9712,7 +9871,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
   if ip link show "$WGOBF_IF" &>/dev/null; then s="${G}● поднят${N}"; else s="${R}○ лежит${N}"; fi
   echo -e "  $WGOBF_IF         : $s"
   if unit_active "$WGOBF_UNIT"; then s="${G}● работает${N}"; else s="${R}○ не работает${N}"; fi
-  echo -e "  wg-obfuscator  : $s ${D}($(wgobf_bin_version))${N}"
+  echo -e "  wg-obfuscator  : $s ${D}($(_wgobf_bin_version_ro))${N}"
   echo -e "  Вход           : ${W}$(wgobf_get ENDPOINT):$(wgobf_get PORT)/udp${N}"
   _wgobf_preset main
   echo -e "  Маскировка     : ${W}$PP_MASK${N} ${D}(у клиентов; сервер понимает любую), max-dummy $PP_DUMMY, idle-timeout $PP_IDLE${N}"
@@ -9722,6 +9881,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
   else echo -e "  IPv6 в туннеле : нет"; fi
   echo -e "  Клиентов       : $(wgobf_clients | grep -c . || true)"
   [[ -n "$u" ]] || u=$(ufw_port_state "$(wgobf_get PORT)/udp" "$uout")
+  _wgobf_client_presets
   case "$u" in
     open) echo -e "  UFW            : ${G}● порт открыт${N}" ;;
     closed) echo -e "  UFW            : ${R}▲ порт $(wgobf_get PORT)/udp закрыт${N} ${D}— Сервер → Проверить и починить${N}" ;;
@@ -9732,7 +9892,7 @@ wgobf_status() {  # [состояние порта в UFW и вывод ufw stat
     port="$PP_PORT/udp"
     [[ "$(ufw_port_state "$port" "$uout")" == closed ]] && port+=" ${R}закрыт в UFW${N}"
     echo -e "  Профиль $p: $s ${W}$port${N} $PP_MASK$( (( PP_EOBFB )) && echo ", obfuscate-bytes $PP_EOBFB")" \
-      "${D}— клиентов: $(_wgobf_preset_clients "$p" | grep -c . || true)${N}"
+      "${D}— клиентов: ${_WPC[$p]:-0}${N}"
   done < <(wgobf_presets)
   return 0
 }
@@ -13083,11 +13243,72 @@ update_peek() {
           "${mp}${UPDATE_URL}?nocache=$(date +%s)" 2>/dev/null | grep -m1 '^VERSION=' | cut -d'"' -f2)
     if [[ "$v" =~ ^v?[0-9]+\.[0-9]+ ]]; then
       printf '%s %s\n' "$v" "$(date +%s)" > "$UPDATE_CACHE" 2>/dev/null || true
+      # Бот и панель ставятся той же кнопкой — их версия в канале тоже нужна
+      update_bot_peek >/dev/null 2>&1 || true
       echo "$v"
       return 0
     fi
   done
   return 1
+}
+
+# Версия бота и панели в канале: __version__ из awg_bot/awgbot/__init__.py
+# (напрямую и через зеркала) → кэш рядом с кэшем awg2.
+update_bot_peek() {
+  local mp v url="${UPDATE_URL%/*}/awg_bot/awgbot/__init__.py"
+  for mp in "${GH_MIRRORS[@]}"; do
+    v=$(curl -fsSL --connect-timeout 5 --max-time 10 --max-filesize 16384 -H 'Cache-Control: no-cache' \
+          "${mp}${url}?nocache=$(date +%s)" 2>/dev/null | sed -n 's/^__version__ = "\([0-9][0-9.]*\)".*/\1/p' | head -1)
+    if [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+      printf '%s %s\n' "$v" "$(date +%s)" > "$UPDATE_CACHE.bot" 2>/dev/null || true
+      echo "$v"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Что из кода бота стоит на сервере: bot (бот, а с ним и панель, если она
+# есть) | web (только веб-панель) | пусто
+update_code_kind() { if bot_installed; then echo bot; elif web_installed; then echo web; fi; }
+
+_ver_newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" == "$2" ]]; }  # $2 новее $1
+
+# Бот и панель в канале новее установленных → их версия (по кэшу, без сети)
+update_bot_available() {
+  local v
+  [[ -n "$(update_code_kind)" ]] || return 1
+  v=$(awk '{print $1; exit}' "$UPDATE_CACHE.bot" 2>/dev/null)
+  [[ "$v" =~ ^[0-9]+(\.[0-9]+)+$ ]] && _ver_newer "$(bot_version)" "$v" || return 1
+  echo "$v"
+}
+
+# Бот и панель — из канала и без вопросов: вторая половина кнопки «Обновить»
+# (её делает уже новый awg2) и «Обновить бота». Только канал: распакованный
+# архив Тулзы на диске бывает старым, и «обновление» из него откатило бы бота.
+# Та же версия — не трогаем; в канале старее установленной — тоже (force —
+# переустановить всё равно).
+update_code() {
+  local kind cur new installer
+  kind=$(update_code_kind)
+  [[ -n "$kind" ]] || return 0
+  cur=$(bot_version)
+  new=$(update_bot_peek || true)
+  if [[ "${1:-}" != force && -n "$new" && -n "$cur" ]]; then
+    [[ "$new" == "$cur" ]] && { ok "Бот и панель — уже последние ($cur)"; return 0; }
+    _ver_newer "$new" "$cur" && { ok "Бот и панель новее канала ($cur, в канале $new) — не трогаю"; return 0; }
+  fi
+  info "Бот и панель: ${cur:-?} → ${new:-из канала}"
+  mktmp installer -d || return 1
+  installer+="/awg-bot-install.sh"
+  curl -fsSL --connect-timeout 10 --max-time 60 "$BOT_INSTALL_URL" -o "$installer" \
+    || { err "Не скачался установщик бота: $BOT_INSTALL_URL"; return 1; }
+  if [[ "$kind" == web ]]; then
+    grep -q -- '--web-only' "$installer" || { err "В канале $(update_channel_label) нет установщика веб-панели"; return 1; }
+    AWG_REPO_URL="https://github.com/$UPDATE_REPO" bash "$installer" --web-only </dev/null
+  else
+    AWG_REPO_URL="https://github.com/$UPDATE_REPO" bash "$installer" </dev/null
+  fi
 }
 
 # CHANGELOG.md канала (лежит рядом с awg2.sh) → UPDATE_CHANGELOG; напрямую и
@@ -13107,19 +13328,22 @@ update_changelog_fetch() {
 }
 
 update_available() {  # → версия, если новее текущей
-  local v
-  v=$(awk '{print $1; exit}' "$UPDATE_CACHE" 2>/dev/null)
+  local v=""
+  read -r v _ 2>/dev/null < "$UPDATE_CACHE" || true
   [[ "$v" =~ ^v?[0-9]+\.[0-9]+ ]] || return 1
   (( 10#$(ver_num "$v") > 10#$(ver_num "$VERSION") )) || return 1
   echo "$v"
 }
 
 _update_download() {  # файл
-  local mp url
+  local mp url prog=(-sS)
   url="$UPDATE_URL?nocache=$(date +%s)"
+  # Шкала curl — только в терминале: в журнале задачи (бот, панель) от неё
+  # остаются строки «####»
+  [[ -t 2 ]] && prog=(--progress-bar)
   for mp in "${GH_MIRRORS[@]}"; do
     [[ -n "$mp" ]] && info "Через зеркало ${mp}"
-    curl -fL --connect-timeout 10 --max-time 120 --progress-bar -H 'Cache-Control: no-cache' \
+    curl -fL --connect-timeout 10 --max-time 120 "${prog[@]}" -H 'Cache-Control: no-cache' \
       "${mp}${url}" -o "$1" && return 0
   done
   return 1
@@ -13168,7 +13392,7 @@ update_verify() {  # файл
     fi
     warn "Сборка $UPDATE_NEW вышла до подписей ($UPDATE_SIG_SINCE) — подлинность не проверить"
     if ! read_confirm "${Y}  Поставить без проверки подписи? (введи yes): ${N}"; then
-      (( AUTO )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
+      (( AUTO_MODE )) && err "Сборку без подписи ставлю только из меню awg2 — Обновление"
       return 1
     fi
     return 0
@@ -13266,6 +13490,8 @@ self_install_offer() {
   log_info "awg2 $VERSION_SHOW установлен из $self"
 }
 
+# «Обновить»: awg2, затем бот и панель — по порядку и без вопросов. Откат
+# (в канале версия старше) — по-прежнему только явным «yes».
 do_self_update() {
   local cur_n new_n target="$SCRIPT_PATH"
   [[ -f "$target" ]] || target=$(readlink -f "$0")
@@ -13274,14 +13500,14 @@ do_self_update() {
   if (( 10#$new_n < 10#$cur_n )); then
     warn "В канале версия старше текущей — это откат"
     read_confirm "${R}  Откатиться до $UPDATE_NEW? (введи yes): ${N}" || return 0
-  elif (( 10#$new_n == 10#$cur_n )); then
-    cmp -s "$target" "$UPDATE_FILE" && { ok "Уже последняя версия"; return 0; }
-    ask_yes "  Версия та же, но файл отличается. Перезаписать? [y/N]: " n || return 0
-  else
-    ask_yes "  Установить $UPDATE_NEW? [Y/n]: " y || return 0
+  elif (( 10#$new_n == 10#$cur_n )) && cmp -s "$target" "$UPDATE_FILE"; then
+    ok "awg2 — уже последняя версия ($VERSION)"
+    update_code || return 1
+    return 0
   fi
   update_install force || return 1
-  # В памяти старый код, а bash дочитывает файл по ходу — продолжать здесь нельзя
+  # В памяти старый код, а bash дочитывает файл по ходу — продолжать здесь
+  # нельзя: бота и панель обновит уже новый awg2 (--post-update)
   info "Перезапускаюсь..."
   exec "$target" --post-update "$VERSION"
 }
@@ -13299,7 +13525,7 @@ update_channel_set() {  # stable|beta
 # стабильной — предложить бету. Только в меню: через API канал не меняется.
 update_offer_beta() {
   local sv
-  (( AUTO )) && return 0
+  (( AUTO_MODE )) && return 0
   [[ "$UPDATE_CHANNEL" == stable && -z "${AWG2_UPDATE_CHANNEL:-}" ]] || return 0
   sv=$(update_peek 2>/dev/null) || return 0
   (( 10#$(ver_num "$VERSION") > 10#$(ver_num "$sv") )) || return 0
@@ -13329,6 +13555,17 @@ helpers_refresh() {
   local mark="$STATE_DIR/version" stamp="$VERSION_SHOW ${_BUILD_SUM:-}"
   [[ "$(cat "$mark" 2>/dev/null)" == "$stamp" ]] && return 0
   mkdir -p "$STATE_DIR"
+  # Один за раз: после обновления параллельные вызовы API перегенерировали бы
+  # скрипты и правила (DNS, каскады) одновременно. Занято — это уже делает
+  # другой вызов, этот идёт дальше
+  exec 7>>"$STATE_DIR/helpers.lock" || return 0
+  flock -n 7 || { exec 7>&-; return 0; }
+  _helpers_refresh_run "$mark" "$stamp"
+  exec 7>&-
+}
+
+_helpers_refresh_run() {  # отметка штамп
+  local mark="$1" stamp="$2"
   server_exists && expire_install &>/dev/null
   # Исходник модуля в DKMS поставила прежняя версия: без правки автосборка
   # DKMS при обновлении ядра (Ubuntu 7.0.0-38) упала бы
@@ -13370,8 +13607,19 @@ helpers_refresh() {
   # готовый конфиг сразу, а не при следующем «Включить»
   [[ -f "$XRAY_CONF" ]] && py xray-compat "$XRAY_CONF"
   # Xray прежних версий жил во временных юнитах и перезагрузку не переживал
-  [[ -f "$XRAY_STATE" && ! -f "/etc/systemd/system/$XRAY_UNIT" ]] && ! xray_is_up && rm -f "$XRAY_STATE"
+  [[ -f "$XRAY_STATE" ]] && ! unit_file_exists "$XRAY_UNIT" && ! xray_is_up && rm -f "$XRAY_STATE"
+  # С v1.2.70 у юнитов маршрутов Xray и его tun2socks — условие самого Xray:
+  # юниты заново (режим — по юниту tun2socks), упавший без Xray — не «failed»
+  if unit_file_exists "$XRAY_ROUTING_UNIT"; then
+    _xray_write_units "$(unit_file_exists "$XRAY_TUN_UNIT" && echo tun2socks || echo native)" &>/dev/null
+    [[ -f "$XRAY_STATE" ]] || systemctl reset-failed "$XRAY_ROUTING_UNIT" &>/dev/null
+  fi
   wgobf_installed && _wgobf_write_service_files
+  # С v1.2.72 клиенты в туннеле видят соседей: правило «к клиентам — по main»
+  # ставит подъём туннеля, а уже работающему — сразу
+  if grep -qE "lookup [0-9]+\$" <<< "$(ip rule show 2>/dev/null)"; then
+    rt_local_rule "$(server_net 2>/dev/null)" "$(wgobf_get NET 2>/dev/null)"
+  fi
   # Веб-панель: скрипт правила доступа и его запуск в юните — до старта панели
   if web_installed; then _web_fw_emit && web_write_unit; fi
   echo "$stamp" > "$mark"
@@ -13382,13 +13630,15 @@ do_update_menu() {
   local c upd
   while true; do
     echo ""
-    hdr "Обновление скрипта"
+    hdr "Обновление"
     echo -e "  Версия : ${W}$VERSION_SHOW${N}"
     echo -e "  Канал  : $([[ "$UPDATE_CHANNEL" == beta ]] && echo -e "${Y}бета${N}" || echo -e "${G}стабильный${N}") ${D}($UPDATE_REPO)${N}"
     upd=$(update_available || true)
     [[ -n "$upd" ]] && echo -e "  Доступна: ${G}$upd${N}"
     echo ""
-    echo -e "  ${C}1)${N} Обновить скрипт"
+    upd=$(update_bot_available || true)
+    [[ -n "$upd" ]] && echo -e "  Бот и панель: ${W}$(bot_version)${N} → ${G}$upd${N}"
+    echo -e "  ${C}1)${N} Обновить ${D}— awg2, затем бот и панель${N}"
     if [[ "$UPDATE_CHANNEL" == beta ]]; then echo -e "  ${C}2)${N} Вернуться на стабильный канал"
     else echo -e "  ${C}2)${N} Бета-канал ${D}(ранние сборки)${N}"; fi
     echo -e "  ${W}0)${N} ← Назад"
@@ -24381,5 +24631,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=438fa4af274ab2c0
+_BUILD_SUM=4dc0ec261676155e
 main "$@"
