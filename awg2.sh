@@ -540,7 +540,7 @@ MOD_LOG="/var/log/awg-mod-update.log"
 KFIX_STATE="$STATE_DIR/kernel-fix"; KFIX_ON="$STATE_DIR/kernel-fix.on"; KFIX_HEAL="$STATE_DIR/kernel-fix.heal"
 KFIX_TIMER="awg2-kernel-fix.timer" KFIX_RETRY=999999
 MOD_FALLBACK_TAG="v3.1.20260906-vds"
-TOOLS_FALLBACK_TAG="v3.1.20260812-vds"
+TOOLS_FALLBACK_TAG="v3.1.20260812"
 UPSTREAM_CACHE="$STATE_DIR/upstream_tags"
 COUNTRY_CACHE="$STATE_DIR/country"     # «NL 1791500000 2 NL=4,DE=1»: страна сервера по геосервисам (флаг в шапке панели)
 COUNTRY_MANUAL="$STATE_DIR/country_manual"   # страна, выбранная вручную, — главнее геосервисов
@@ -25329,5 +25329,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=da51e650c392d756
+_BUILD_SUM=4ae813132decb249
 main "$@"
