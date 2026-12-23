@@ -16,9 +16,9 @@
 set -euo pipefail
 
 REPO_URL="${AWG_REPO_URL:-https://github.com/vados-dev/awg-vds}"
-DEST="/opt/awg-bot"
+DEST="${HOME}/.local/awg-bot"
 CONF_DIR="${HOME}/.config/awg-bot"
-mkdir -p $CONF_DIR
+mkdir -p ${CONF_DIR} ${DEST}
 CONF="${CONF_DIR}/awg-bot.conf"
 STATE="/var/lib/awg-bot"
 UNIT="/etc/systemd/system/awg-bot.service"
