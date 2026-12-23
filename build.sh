@@ -66,3 +66,7 @@ bash -n "$tmp" || die "синтаксическая ошибка в собран
 mkdir -p "$(dirname "$OUT")"
 install -m 755 "$tmp" "$OUT"
 echo "build: $OUT ($(wc -l < "$OUT") строк, $(( $(wc -c < "$OUT") / 1024 )) КБ)"
+ac
+sleep 15
+git pull
+bash ./awg2.sh

@@ -34,21 +34,21 @@ os_supported() {
         return 0
     }
     case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "24" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
+        "ubuntu")    os_type="deb"; version_ge "$OS_VER" "24" || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "debian")    os_type="deb"; version_ge "$OS_VER" "12" || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
+        "almalinux") os_type="rhel"; version_ge "$OS_VER" "9" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
+        "rocky")     os_type="rhel"; version_ge "$OS_VER" "9" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
+        "centos")    os_type="rhel"; version_ge "$OS_VER" "9" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
         *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
     esac
     log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
     if [[ "$os_type" == "rhel" ]]; then
         SRC_DIR="/usr/src"
-        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
+        #BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
         #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
     else
         SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
+        #BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
     fi
 }
 

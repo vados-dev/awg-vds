@@ -725,14 +725,13 @@ WGOBF_PRESETS_MAX=8            # профилей сверх основного
 WGOBF_BUNDLE_V=3               # формат комплекта клиента: старее — пересобирается при показе
 
 # ── Telegram-бот ──────────────────────────────────────────
-
 BOT_CONF="${HOME_CONF}/awg-bot/awg-bot.conf"
 BOT_ADMINS="/var/lib/awg-bot/admins.json"   # приглашённые админы (ведёт бот)
 BOT_DIR="${HOME_LOCAL}/awg-bot"
 BOT_UNIT="awg-bot.service"
 # Веб-панель (awgbot.web): конфиг с хешем пароля, журнал входов, самоподписанный сертификат
 WEB_DIR="${HOME_LOCAL}/awg-web"
-WEB_CONF="${HOME_CONF}/awg-web.conf"
+WEB_CONF="${HOME_CONF}/awg-web/awg-web.conf"
 WEB_UNIT="awg-web.service"
 WEB_LOG="/var/log/awg-web.log"
 WEB_FW_SCRIPT="/usr/local/bin/awg2-web-fw"   # правило доступа к порту панели (по адресам / через VPN)
@@ -1124,21 +1123,21 @@ os_supported() {
         return 0
     }
     case "$OS_ID" in
-        "ubuntu") version_ge "$OS_VER" "24" && os_type="deb"  || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian") version_ge "$OS_VER" "12"    && os_type="deb"  || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") version_ge "$OS_VER" "9"  && os_type="rhel" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky") version_ge "$OS_VER" "9"      && os_type="rhel" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos") version_ge "$OS_VER" "9"     && os_type="rhel" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
+        "ubuntu")    os_type="deb"; version_ge "$OS_VER" "24" || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
+        "debian")    os_type="deb"; version_ge "$OS_VER" "12" || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
+        "almalinux") os_type="rhel"; version_ge "$OS_VER" "9" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
+        "rocky")     os_type="rhel"; version_ge "$OS_VER" "9" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
+        "centos")    os_type="rhel"; version_ge "$OS_VER" "9" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
         *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
     esac
     log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
     if [[ "$os_type" == "rhel" ]]; then
         SRC_DIR="/usr/src"
-        BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
+        #BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
         #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
     else
         SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
+        #BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
     fi
 }
 
@@ -3349,9 +3348,13 @@ mimicry_tag() { (( ${#I_LINES[@]} )) && echo "$MIMICRY" || echo none; }
 # перегенерация параметров и смена версии протокола.
 
 # ── Установка компонентов ─────────────────────────────────
-BASE_PKGS=(ca-certificates curl gnupg iproute2 iptables python3 python3-cryptography
-           qrencode git build-essential dkms libmnl-dev pkg-config iputils-ping)
-
+if [[ "os_type" == "deb" ]]; then
+  BASE_PKGS=(ca-certificates curl gnupg iproute2 iptables python3 python3-cryptography
+             qrencode git build-essential dkms libmnl-dev pkg-config iputils-ping)
+else
+  BASE_PKGS=(curl wget tar gnupg iproute2 python3 python3-cryptography qrencode git dkms libmnl-devel \
+    gcc make gzip which pkgconf)
+fi
 # Остатки APT-репозиториев эпохи установки через PPA ломают apt-get update.
 _purge_legacy_ppa() {
   local f found=1
@@ -3368,6 +3371,7 @@ _purge_legacy_ppa() {
 _ensure_dns() {
   getent hosts github.com &>/dev/null && return 0
   warn "github.com не резолвится с этого сервера"
+if ask_yes "  Решить вопрос с резольвером? [y/N]: " n; then
   if unit_active systemd-resolved; then
     mkdir -p /etc/systemd/resolved.conf.d
     printf '[Resolve]\nDNS=1.1.1.1 8.8.8.8\nFallbackDNS=9.9.9.9\n' \
@@ -3382,6 +3386,8 @@ _ensure_dns() {
   getent hosts github.com &>/dev/null && { ok "DNS работает"; return 0; }
   err "DNS не работает: проверь ping 1.1.1.1 и настройки сети"
   return 1
+  info "Ок. Раззберёшься самостоятельно."
+fi
 }
 
 # Заголовков под работающее ядро в зеркале уже нет (так бывает со старыми
@@ -3399,6 +3405,40 @@ _install_current_kernel() {
     dpkg -s linux-virtual &>/dev/null && pkgs=(linux-virtual linux-headers-virtual)
   fi
   run_step "Установка ядра: ${pkgs[*]}" apt_install "${pkgs[@]}"
+
+}
+
+install_dnf_pkgs() {
+    local packages=("$@")
+    local to_install=()
+    local deps_pkg
+    log "Список: ${packages[*]}"
+    for deps_pkg in "${packages[@]}"; do
+        if ! dnf list installed "$deps_pkg" 2>/dev/null | grep -q "Installed Packages"; then
+             to_install+=("$deps_pkg")
+        fi
+    done
+        if [ ${#to_install[@]} -eq 0 ]; then
+            ok_box "Все пакеты установлены."
+            return 0
+        else
+            log "Установка: ${to_install[*]}..."
+            dnf install -y ${to_install[*]} > /dev/null 2>&1 && ok_box "Пакеты установлены." || return 1
+        fi
+}
+
+install_deps_rhel() {
+  dnf -y install dnf-plugins-core
+  rpm -q epel-release >/dev/null 2>&1 || dnf -y install epel-release || true
+  dnf config-manager --set-enabled crb >/dev/null 2>&1 || true
+  # Ядро: либо указанное -k, либо текущее (как уже стоит — devel гарантируем).
+  log "Проверка и установка зависимостей."
+  if [ "$KERNEL" != "$(uname -r)" ]; then
+    dnf -y install "kernel-$KERNEL" "kernel-core-$KERNEL" "kernel-devel-$KERNEL" \
+                   "kernel-devel-matched-$KERNEL" "kernel-headers-$KERNEL"
+  else
+    dnf -y install kernel-devel kernel-devel-matched kernel-headers
+  fi
 }
 
 do_install() {
@@ -3416,9 +3456,12 @@ do_install() {
   fi
   : > "$INSTALL_LOG"; chmod 600 "$INSTALL_LOG"
   info "Подробный вывод шагов: $INSTALL_LOG"
+if [[ "os_type" == "deb" ]]; then
   _purge_legacy_ppa && ok "Удалены остатки старых PPA"
+fi
   _ensure_dns || return 1
 
+if [[ "os_type" == "deb" ]]; then
   export DEBIAN_FRONTEND=noninteractive
   run_step "Обновление списка пакетов" apt-get update -q || return 1
   if ask_yes "  Обновить пакеты системы (apt upgrade)? [Y/n]: " y; then
@@ -3460,10 +3503,23 @@ do_install() {
   else
     tools_install_tag "$tag" || return 1
   fi
+else
+  run_step "Обновление списка пакетов" dnf check-updates || return 1
+  if ask_yes "  Обновить пакеты системы (dnf upgrade)? [Y/n]: " y; then
+    run_step "Обновление системы" dnf upgrade -y || warn "dnf upgrade с ошибкой — продолжаю"
+  fi
+  if ask_yes "  Поставить актуальное ядро с заголовками (понадобится перезагрузка)? [y/N]: " n; then
+    install_deps_rhel || return 1
+  else
+    run_step "Пакеты (${#BASE_PKGS[@]})" install_dnf_pkgs "${BASE_PKGS[@]}" || return 1
+  fi
+fi
 
   modprobe "$MOD_NAME" 2>/dev/null || true
   mod_autoload
-  ip_forward_enable
+  if ask_yes "  Включить ip_forward? [y/N]: " n; then
+    ip_forward_enable
+  fi
   mkdir -p "$AWG_DIR" && chmod 700 "$AWG_DIR"
   expire_install
   success_box "Компоненты установлены"
@@ -3679,8 +3735,10 @@ server_write() {
 server_start_new() {
   awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
   awg_up_diag || return 1
+if [[ "$firewall" != "firewalld" ]]; then
   ufw_open "$S_PORT/udp" AmneziaWG
   ufw_forward_accept
+fi
   setup_autostart
   expire_install
   web_vpn_changed
@@ -3697,9 +3755,10 @@ _choose_dns() {
   echo -e "  ${C}3)${N} Quad9 ${D}9.9.9.9${N}"
   echo -e "  ${C}4)${N} Яндекс ${D}77.88.8.8${N}"
   echo -e "  ${C}5)${N} Вручную"
-  read_choice c "${C}  DNS клиентов [1-5] (Enter = 1): ${N}" 1 5 1
+  read_choice c "${C}  DNS клиентов [1-5] (Enter = 5): ${N}" 1 5 5
   case "$c" in
-    1) S_DNS="1.1.1.1, 1.0.0.1" ;; 2) S_DNS="8.8.8.8, 8.8.4.4" ;;
+    1) S_DNS="1.1.1.1, 1.0.0.1" ;;
+    2) S_DNS="8.8.8.8, 8.8.4.4" ;;
     3) S_DNS="9.9.9.9, 149.112.112.112" ;; 4) S_DNS="77.88.8.8, 77.88.8.1" ;;
     5) while true; do
          read_line d "${C}  DNS через запятую: ${N}"
@@ -3800,7 +3859,7 @@ _choose_net() {
   local c v
   echo -e "  ${C}1)${N} Случайная 10.x.y.0/24 ${C}(рекомендуется)${N}"
   echo -e "  ${C}2)${N} Вручную"
-  read_choice c "${C}  Подсеть [1-2] (Enter = 1): ${N}" 1 2 1
+  read_choice c "${C}  Подсеть [1-2] (Enter = 1): ${N}" 1 2 2
   if [[ "$c" == 1 ]]; then
     S_NET=$(pick_awg_net) || { err "Не нашёл свободную /24"; return 1; }
     return 0
@@ -4046,12 +4105,15 @@ _repair_firewall() {
       _wgobf_preset "${what#p:}" || continue
       p="$PP_PORT"; tag=$(_wgobf_preset_tag "${what#p:}"); what="профиля ${what#p:}"
     else wgobf_installed || continue; p=$(wgobf_get PORT); tag="$WGOBF_TAG"; fi
+
+
     st=$(ufw_port_state "$p/udp")
     case "$st" in
       open) on=1; ok "UFW: порт $what $p/udp открыт" ;;
       closed) on=1; _issue "UFW включён, а порт $what $p/udp закрыт"
               ufw_allow "$p/udp" "$tag" && _fixed "UFW: открыт $p/udp" ;;
     esac
+
   done
   if (( on )) && grep -q '^DEFAULT_FORWARD_POLICY="DROP"' "$UFW_DEFAULTS" 2>/dev/null; then
     _issue "UFW: политика FORWARD — DROP, клиенты VPN без правил туннеля останутся без интернета"
@@ -4065,7 +4127,7 @@ _repair_firewall() {
 }
 
 do_repair() {
-  local bad conf_n live_n dev net perm rc old
+  local bad conf_n live_n dev net perm rc old def_nat
   REPAIR_ISSUES=0 REPAIR_FIXED=0
   echo ""
   hdr "Проверка и ремонт"
@@ -4087,8 +4149,9 @@ do_repair() {
   fi
   if grep -qs "^$MOD_NAME" "$MODULES_LOAD_FILE"; then ok "Автозагрузка модуля"
   else _issue "Нет автозагрузки модуля"; mod_autoload && _fixed "Автозагрузка настроена"; fi
-
+if [[ "$firewall" != "firewalld" ]]; then
   _repair_firewall
+fi
   server_exists || { err "Сервер не создан"; return 1; }
   if [[ -z "$(conf_marker AWG_OBF_LEVEL)" ]]; then
     # Бот по этой метке решает, сколько пакетов I1-I5 выдать клиенту
@@ -4126,6 +4189,7 @@ do_repair() {
       conf_uplink_sync && _fixed "NAT перенесён на $dev"
     fi
   fi
+if [[ "$firewall" != "firewalld" ]]; then
   # NAT проверяется на интерфейсе из ${AWG_IF}.conf: выбранный сознательно не
   # перебивается правилом на аплинк по умолчанию
   old=$(conf_uplink || true); [[ -n "$old" ]] && ip link show "$old" &>/dev/null && dev="$old"
@@ -4133,6 +4197,15 @@ do_repair() {
     if iptables -t nat -C POSTROUTING -s "$net" -o "$dev" -j MASQUERADE 2>/dev/null; then ok "NAT на $dev"
     else _issue "Нет NAT для $net на $dev"; ipt_add -t nat POSTROUTING -s "$net" -o "$dev" -j MASQUERADE && _fixed "NAT добавлен"; fi
   fi
+else
+  def_nat="$(fwzone $(fwstate default) masq)"
+  if [[ "$def_nat" == "no" ]]; then
+    ask_yes "  Включить NAT в зоне по умолчканию ($(fwstate default))? [Y/n]: " y || { info "Отменено"; return 0; }
+    fwcmd --zone="$(fwstate default)" --add-masquerade || err "NAT не включился"
+  else
+    ok "NAT включён в зоне по умолчанию"
+  fi
+fi
   perm=$(stat -c %a "$SERVER_CONF")
   [[ "$perm" == 600 ]] || { _issue "Права $SERVER_CONF = $perm"; chmod 600 "$SERVER_CONF" && _fixed "Права 600"; }
   perm=$(stat -c %a "$AWG_DIR")
@@ -25428,5 +25501,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=6e044b1d08cac37b
+_BUILD_SUM=03b3f164391ba3f1
 main "$@"
