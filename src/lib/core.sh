@@ -75,6 +75,18 @@ confirm() {
   esac
 }
 
+confirm_timeout() {
+  local q="${1:-Продолжить?}" d="${2:-n}" a=""
+  [ -t 0 ] || { warn "Нет терминала — по умолчанию: нет"; return 1; }
+  read -r -t "${WAIT_TIME:-30}" -p "$(prompt_yn "$q" "$d")" a < /dev/tty || { warn "Нет ответа за ${WAIT_TIME:-30}s — по умолчанию: нет"; return 1; }
+  a="${a:-$d}"
+  case "${a,,}" in
+    y|yes) return 0 ;;
+    q|quit) warn "Выход"; exit 0 ;;
+    *) warn "Отменено пользователем"; return 1 ;;
+  esac
+}
+
 overlay_cmd() {
   local fork="$1"; shift; [ "$1" = "--" ] && shift
   local out rc v msg

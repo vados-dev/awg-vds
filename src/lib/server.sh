@@ -3,11 +3,12 @@
 
 # ── Установка компонентов ─────────────────────────────────
 if [[ "os_type" == "deb" ]]; then
+  SRC_DIR="${SRC_DIR:-/usr/local/src}"
   BASE_PKGS=(ca-certificates curl gnupg iproute2 iptables python3 python3-cryptography
-             qrencode git build-essential dkms libmnl-dev pkg-config iputils-ping)
+            qrencode git build-essential dkms libmnl-dev pkg-config iputils-ping)
 else
-  BASE_PKGS=(curl wget tar gnupg iproute2 python3 python3-cryptography qrencode git dkms libmnl-devel \
-    gcc make gzip which pkgconf)
+  SRC_DIR="/usr/src"
+  BASE_PKGS=(curl wget tar gnupg iproute2 python3 python3-cryptography qrencode git dkms libmnl-devel gcc make gzip which pkgconf)
 fi
 # Остатки APT-репозиториев эпохи установки через PPA ломают apt-get update.
 _purge_legacy_ppa() {
@@ -95,6 +96,28 @@ install_deps_rhel() {
   fi
 }
 
+load_module() {
+    local out
+    log "Выполняю: modprobe amneziawg"
+    if ! out="$(modprobe amneziawg 2>&1)"; then
+        err "Модуль не загрузился: $out"
+        return 1
+    fi
+    return 0
+}
+
+check_module() {
+    if ! lsmod | grep -q -w amneziawg; then
+        log "Модуль не загружен, загружаю."
+        load_module || return 1
+        log "Модуль загружен."
+    else
+        log "Модуль amneziawg загружен."
+    fi
+    log "Информация о модуле:"
+    modinfo amneziawg | grep -E "filename|version|vermagic|srcversion" || true
+}
+
 do_install() {
   local why tag cur running k
   echo ""
@@ -102,7 +125,7 @@ do_install() {
   # os_supported идёт в $(…) — OS_LABEL, найденный там, до «ОС:» не дошёл бы
   os_detect
   if ! why=$(os_supported); then
-    err "$why"
+    warn "$why"
     [[ -n "${AWG2_ANY_OS:-}" ]] || return 1
     warn "AWG2_ANY_OS=1 — продолжаю на свой риск"
   else
@@ -158,18 +181,15 @@ if [[ "os_type" == "deb" ]]; then
     tools_install_tag "$tag" || return 1
   fi
 else
-  run_step "Обновление списка пакетов" dnf check-updates || return 1
   if ask_yes "  Обновить пакеты системы (dnf upgrade)? [Y/n]: " y; then
     run_step "Обновление системы" dnf upgrade -y || warn "dnf upgrade с ошибкой — продолжаю"
   fi
   if ask_yes "  Поставить актуальное ядро с заголовками (понадобится перезагрузка)? [y/N]: " n; then
     install_deps_rhel || return 1
-  else
-    run_step "Пакеты (${#BASE_PKGS[@]})" install_dnf_pkgs "${BASE_PKGS[@]}" || return 1
   fi
+    run_step "Пакеты (${#BASE_PKGS[@]})" install_dnf_pkgs "${BASE_PKGS[@]}" || return 1
 fi
-
-  modprobe "$MOD_NAME" 2>/dev/null || true
+  check_module
   mod_autoload
   if ask_yes "  Включить ip_forward? [y/N]: " n; then
     ip_forward_enable

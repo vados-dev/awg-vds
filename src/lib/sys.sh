@@ -17,39 +17,35 @@ os_detect() {
   return 0
 }
 
-# 0 — поддерживается; 1 — нет (причина в stdout).
 os_supported() {
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; return 1; }
-    version_ge() {
-        local a="$1" b="$2"
-        [[ "$a" == "$b" ]] && return 0
-        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
-        local i
-        for ((i = 0; i < ${#pb[@]}; i++)); do
-            local x="${pa[i]:-0}" y="${pb[i]:-0}"
-            ((10#${x:-0} > 10#${y:-0})) && return 0
-            ((10#${x:-0} < 10#${y:-0})) && return 1
-        done
-        return 0
-    }
-    case "$OS_ID" in
-        "ubuntu")    os_type="deb"; version_ge "$OS_VER" "24" || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian")    os_type="deb"; version_ge "$OS_VER" "12" || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") os_type="rhel"; version_ge "$OS_VER" "9" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky")     os_type="rhel"; version_ge "$OS_VER" "9" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos")    os_type="rhel"; version_ge "$OS_VER" "9" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
-        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
-    esac
-    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
-    if [[ "$os_type" == "rhel" ]]; then
-        SRC_DIR="/usr/src"
-        #BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
-        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
-    else
-        SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        #BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
-    fi
+  os_detect || { echo "не удалось прочитать /etc/os-release"; return 1; }
+  local major="${OS_VER%%.*}"
+  case "$OS_ID" in
+    ubuntu)
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )) && { os_type="deb"; return 0; }
+      echo "$OS_LABEL — нужна Ubuntu 24.04 или новее"
+      ;;
+    debian)
+      # testing/sid живут без VERSION_ID — это заведомо новее 12
+      [[ -z "$OS_VER" ]] && return 0
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 12 )) && { os_type="deb"; return 0; }
+      echo "$OS_LABEL — нужен Debian 12 или новее"
+      ;;
+    almalinux)
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужен Almalinux 9 или новее"
+      ;;
+    rocky)
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужен Rocky 9 или новее"
+      ;;
+    centos)
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужнен Centos 9 или новее"
+      ;;
+    *) echo "$OS_LABEL — поддерживаются только Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
+  esac
+  return 1
 }
 
 # ── Пакеты ────────────────────────────────────────────────
@@ -62,9 +58,9 @@ apt_install() {
   export DEBIAN_FRONTEND=noninteractive
   APT_LAST_OUTPUT=$(apt-get install -y -q "$@" 2>&1) || rc=$?
   (( rc == 0 )) && return 0
-  apt-get update -q >/dev/null 2>&1 || true
+  pm update -q >/dev/null 2>&1 || true
   rc=0
-  APT_LAST_OUTPUT=$(apt-get install -y -q "$@" 2>&1) || rc=$?
+  APT_LAST_OUTPUT=$(pm install -y -q "$@" 2>&1) || rc=$?
   return "$rc"
 }
 
@@ -91,6 +87,7 @@ need_cmds() {
 # у которых точный пакет уже убран из зеркала.
 headers_candidates() {
   local k="$1" arch flavor
+if [[ "$os_type" == "rhel" ]]; then
   echo "linux-headers-$k"
   arch=$(dpkg --print-architecture 2>/dev/null || echo amd64)
   os_detect
@@ -102,26 +99,31 @@ headers_candidates() {
     [[ "$flavor" =~ ^[a-z]+$ ]] && echo "linux-headers-$flavor"
     echo "linux-headers-generic"
   fi
+fi
 }
 
 # Ставит заголовки под ядро $1. 0 — каталог build для него появился.
 ensure_headers() {
   local k="$1" pkg
+if [[ "$os_type" == "deb" ]]; then
   [[ -d "$KMODS_DIR/$k/build" ]] && return 0
   while read -r pkg; do
     apt_install "$pkg" >/dev/null 2>&1 || continue
     [[ -d "$KMODS_DIR/$k/build" ]] && return 0
   done < <(headers_candidates "$k")
   [[ -d "$KMODS_DIR/$k/build" ]]
+fi
 }
 
 # Установленные ядра (есть vmlinuz), от старых к новым — по версии, не по алфавиту.
 installed_kernels() {
   local k
+if [[ "$os_type" == "rhel" ]]; then
   for k in "$KMODS_DIR"/*/; do
     k=${k%/}; k=${k##*/}
     [[ -e "/boot/vmlinuz-$k" ]] && echo "$k"
   done | sort -V
+fi
 }
 
 secure_boot_on() {
@@ -155,14 +157,14 @@ _api_ro_prefetch() {  # units|markers|kernel|clients|wgobf...
   return 0
 }
 
+# "$SMTPBLOCK_UNIT"  "$VKBLOCK_UNIT"
 _ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
   local i units=() states=()
   [[ -n "${API_RO:-}" ]] || return 0
   (( ${#_UA_MEMO[@]} )) && return 0
   units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
          "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
-         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
-         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$RUBLOCK_UNIT" "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
   mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
   (( ${#states[@]} == ${#units[@]} )) || return 0
   for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done

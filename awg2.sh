@@ -857,34 +857,6 @@ write_client_conf() {
 readonly -f write_client_conf
 export -f write_client_conf
 
-components_deps() {
-    if [[ "$os_type" == "deb" ]]; then
-      need_cmds git:git make:build-essential gcc:build-essential dkms:dkms pkg-config:pkg-config \
-        || return 1
-      dpkg -s libmnl-dev &>/dev/null || apt_install libmnl-dev >/dev/null 2>&1 || { err "Не ставится libmnl-dev"; return 1; }
-    else
-      dnf_install libmnl-devel
-    fi
-}
-readonly -f components_deps
-export -f components_deps
-
-server_start_new() {
-  awg-quick down "$SERVER_CONF" &>/dev/null || ip link del "$AWG_IF" &>/dev/null || true
-  awg_up_diag || return 1
-  if [[ "$firewall" == "firewalld" ]]; then
-    warn "Не забудьте открыть порт $S_PORT/udp в firewalld!"
-  else
-    ufw_open "$S_PORT/udp" AmneziaWG
-    ufw_forward_accept
-  fi
-  setup_autostart
-  expire_install
-  web_vpn_changed
-  log_info "сервер создан: AWG $S_PROTO, профиль $S_PROFILE, порт $S_PORT"
-}
-readonly -f server_start_new
-export -f server_start_new
 
 conf_uplink() {
   [[ -f "$SERVER_CONF" ]] || return 1
@@ -904,187 +876,6 @@ proto_why() {  # версия
 }
 readonly -f proto_why
 export -f proto_why
-
-# /etc/profile.d/custom-compat.sh[scriptname-compat.sh] — оверлей apt → pm для dnf-систем.
-# Подключается через BASH_ENV=/etc/profile.d/custom-compat.sh (см. /etc/environment).
-
-PM_REAL=${PM_REAL:-/usr/local/bin/pm}
-
-_pm() { PM_COMPAT_ACTIVE=1 "$PM_REAL" "$@"; }
-
-apt-get() {
-    # защита от рекурсии: если вызов пришёл изнутри pm — уходим в настоящий бинарник
-    if [ -n "${PM_COMPAT_ACTIVE:-}" ]; then
-        [ -x /usr/bin/apt-get ] && /usr/bin/apt-get "$@"
-        return $?
-    fi
-
-    local cmd="$1"; shift
-    local -a rest=()
-    local a
-    # apt-флаги снимаем: pm уже сам вызывает бэкенд с -y
-    while [ $# -gt 0 ]; do
-        case "$1" in
-            -y|--yes|-q|-qq|-f|--allow-unauthenticated|--no-install-recommends) ;;
-            *) rest+=("$1") ;;
-        esac
-        shift
-    done
-
-    case "$cmd" in
-        update)                    _pm update ;;
-        upgrade)                   _pm upgrade ;;
-        dist-upgrade|full-upgrade) _pm full-upgrade ;;
-        install)
-            local -a good=(); local failed=0
-            for a in "${rest[@]}"; do
-                case "$a" in
-                    *.deb)
-                        printf 'pm-compat: %s — .deb на dnf-системе не поставить\n' "$a" >&2
-                        failed=1 ;;
-                    *) good+=("$a") ;;
-                esac
-            done
-            if [ ${#good[@]} -gt 0 ]; then
-                _pm install "${good[@]}" || return 1
-            fi
-            return $failed ;;
-        reinstall)   [ ${#rest[@]} -gt 0 ] && _pm reinstall "${rest[@]}" ;;
-        remove|purge)
-            if [ ${#rest[@]} -gt 0 ]; then _pm remove "${rest[@]}"; else _pm autoremove; fi ;;
-        autoremove)  _pm autoremove ;;
-        clean|autoclean) _pm clean ;;
-        search)      _pm search "${rest[@]}" ;;
-        show|policy|depends) _pm show "${rest[@]}" ;;
-        list)
-            case "${rest[0]}" in
-                --installed)  _pm list installed ;;
-                --upgradable) _pm list upgradable ;;
-                *)            _pm list all ;;
-            esac ;;
-        *)
-            # непереводимое не валим чужой скрипт: предупреждаем и пропускаем.
-            # Хочется жёсткого поведения — экспортируй PM_COMPAT_STRICT=1.
-            printf 'pm-compat: apt-get %s %s — перевода нет, пропускаю\n' "$cmd" "${rest[*]}" >&2
-            if [ -n "${PM_COMPAT_STRICT:-}" ]; then return 127; else return 0; fi ;;
-    esac
-}
-
-apt() { apt-get "$@"; }
-
-export -f apt-get apt
-
-check_dnf_updates() { ! dnf check-update -y > /dev/null 2>&1 && err "dnf обновления не проверены!" || log "dnf обновления проверены."; }
-
-dnf_install() {
-    local packages=("$@")
-    local to_install=()
-    local dnf_pkg
-    log "Список пакетов: ${packages[*]}"
-    for dnf_pkg in "${packages[@]}"; do
-      dnf list installed -q "$dnf_pkg" 2>/dev/null | grep -q "Installed Packages" || to_install+=("$dnf_pkg")
-    done
-        [ ${#to_install[@]} -eq 0 ] && { log "Все пакеты установлены."; return 0; }
-        log "Установка: ${to_install[*]}..."
-        dnf install -q -y ${to_install[*]} || return 1
-        log "Установка завершена."
-}
-
-install_dnf_repos() {
-    log "Проверка dnf обновлений..."
-    check_dnf_updates > /dev/null 2>&1 || warn "check_dnf_updates не завершилась корректно: $?"
-    log "Настройка dnf репозиториев..."
-    dnf_install dnf-plugins-core || err "Ошибка установки dnf-plugins-core!"
-    do_enable() { out=$(dnf config-manager --enable $1) > /dev/null 2>&1 || err "$1 не включилась ${out}!"; }
-    is_enabled() { dnf -q repoinfo "$1" 2>/dev/null | grep -qi 'status[[:space:]]*:[[:space:]]*enabled'; }
-    is_copr() { dnf -q repolist --enabled | grep -qi "copr.*$1"; }
-    is_enabled crb > /dev/null 2>&1 || do_enable crb
-    is_enabled epel > /dev/null 2>&1 || { dnf install -y epel-release; do_enable epel; }
-    is_copr "tigro/amneziawg" > /dev/null 2>&1 || { dnf copr enable -y tigro/amneziawg centos-stream-${OS_VER}-$(arch); } 
-    ret=$(dnf clean all && dnf makecache) > /dev/null 2>&1 || err "Ошибка 'dnf clean all && dnf makecache': ${ret}"
-    log "Настройка dnf репозиториев закончена."
-}
-
-rhel_install_deps() {
-    local pkgs=("$@")
-    log "Проверка и установка зависимостей"
-    install_dnf_repos > /dev/null 2>&1 || die "Ошибка настройки dnf репозиториев!"
-    log "Установка зависимостей: ${pkgs[*]}"
-    dnf_install "${pkgs[@]}" > /dev/null 2>&1 && log "Зависимости установлены" || die "Зависимости не установлены!"
-}
-
-rhel_remove_deps() {
-    dnf remove -y dkms || {
-        err "Не удалось удалить dkms."
-        return 1
-    }
-    log "Зависимости удалены."
-}
-
-rhel_start_setup() {
-    local mod_ver src_dir
-    if ! command -v make >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1 \
-    || ! dnf list installed "amneziawg-dkms" 2>/dev/null | grep -q "Installed Packages"; then
-        install_deps "$BASE_PKGS"
-    fi
-    if [ "$LOCAL_BUILD" -eq 1 ]; then
-        src_dir="${repo_root}/src"
-        [ -d "$src_dir" ] || die "Каталог src не найден в ${repo_root}."
-        log "Сборка локального дерева: $src_dir"
-    else
-        rm -rf "$setup_tmp"
-        git clone --branch "$MOD_BRANCH" "$MOD_REPO" "$setup_tmp" || return 1
-        src_dir="${setup_tmp}/src"
-    fi
-    
-    cd ${src_dir}
-    ! make print-version > /dev/null 2>&1 && mod_ver="$(cat version.h | grep "define WIREGUARD_VERSION" | awk -F'[/" ]+' '{print $3}')" \
-    || mod_ver="$(make print-version)"
-
-    sudo make dkms-install && \
-    sudo dkms install -m amneziawg -v ${mod_ver}
-    add_awg_to_modules
-    log "Установлен amneziawg $mod_ver."
-}
-
-rhel_start_remove() {
-    local ver
-
-    confirm "Удалить регистрацию DKMS amneziawg?" || return 1
-
-    ver="$(dkms status -m amneziawg 2>/dev/null | awk -F'[/, ]+' '{print $2}' | head -n1)"
-    if [ -n "$ver" ]; then
-        dkms remove "amneziawg/${ver}" --all || return 1
-        log "Удалена регистрация DKMS amneziawg/${ver}."
-    else
-        warn "Регистрация DKMS amneziawg не найдена."
-    fi
-
-    del_awg_from_modules || return 1
-    del_wg_from_modules || return 1
-}
-
-rhel_load_module() {
-    local out
-    if ! out="$(modprobe amneziawg 2>&1)"; then
-        err "Модуль не загрузился: $out"
-        return 1
-    fi
-    return 0
-}
-
-rhel_check_module() {
-    if ! lsmod | grep -q -w amneziawg; then
-        log "Модуль не загружен, загружаю."
-        load_module || return 1
-        log "Модуль загружен."
-        add_awg_to_modules || return 1
-    else
-        log "Модуль amneziawg загружен."
-    fi
-    log "Информация о модуле:"
-    modinfo amneziawg | grep -E "filename|version|vermagic|srcversion" || true
-}
 
 # ═════ sys ═════
 # Система: проверка ОС, пакеты, systemd, sysctl, iptables, UFW.
@@ -1106,39 +897,47 @@ os_detect() {
   return 0
 }
 
-# 0 — поддерживается; 1 — нет (причина в stdout).
+
 os_supported() {
-    # shellcheck disable=SC1091
-    [[ -r /etc/os-release ]] && source "/etc/os-release"; OS_ID="$ID"; OS_VER="$VERSION_ID" || { echo "Нет /etc/os-release!"; return 1; }
-    version_ge() {
-        local a="$1" b="$2"
-        [[ "$a" == "$b" ]] && return 0
-        local -a pa pb; IFS='.' read -ra pa <<<"$a"; IFS='.' read -ra pb <<<"$b"
-        local i
-        for ((i = 0; i < ${#pb[@]}; i++)); do
-            local x="${pa[i]:-0}" y="${pb[i]:-0}"
-            ((10#${x:-0} > 10#${y:-0})) && return 0
-            ((10#${x:-0} < 10#${y:-0})) && return 1
-        done
-        return 0
-    }
-    case "$OS_ID" in
-        "ubuntu")    os_type="deb"; version_ge "$OS_VER" "24" || warn "Ubuntu ${OS_VER}: проверялось на 24.04+!" ;;
-        "debian")    os_type="deb"; version_ge "$OS_VER" "12" || warn "Debian ${OS_VER}: проверялось на 12+!" ;;
-        "almalinux") os_type="rhel"; version_ge "$OS_VER" "9" || warn "Almalinux ${OS_VER}: проверялось на 9+!" ;;
-        "rocky")     os_type="rhel"; version_ge "$OS_VER" "9" || warn "Rocky ${OS_VER}: проверялось на 9+!" ;;
-        "centos")    os_type="rhel"; version_ge "$OS_VER" "9" || warn "CentOS ${OS_VER}: проверялось на 9+!" ;;
-        *) die "ОС '${OS_VER}' не проверялась; ожидается Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
-    esac
-    log "ОС: ${OS_ID} ${OS_VER}, Тип ОС: ${os_type}"
-    if [[ "$os_type" == "rhel" ]]; then
-        SRC_DIR="/usr/src"
-        #BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
-        #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
-    else
-        SRC_DIR="${SRC_DIR:-/usr/local/src}"
-        #BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
-    fi
+  os_detect || { echo "не удалось прочитать /etc/os-release"; return 1; }
+  local major="${OS_VER%%.*}"
+  case "$OS_ID" in
+    ubuntu)
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 24 )) && { os_type="deb"; return 0; }
+      echo "$OS_LABEL — нужна Ubuntu 24.04 или новее"
+      ;;
+    debian)
+      # testing/sid живут без VERSION_ID — это заведомо новее 12
+      [[ -z "$OS_VER" ]] && return 0
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 12 )) && { os_type="deb"; return 0; }
+      echo "$OS_LABEL — нужен Debian 12 или новее"
+      ;;
+    almalinux)
+      [[ -z "$OS_VER" ]] && return 0
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужен Almalinux 9 или новее"
+      ;;
+    rocky)
+      [[ -z "$OS_VER" ]] && return 0
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужен Rocky 9 или новее"
+      ;;
+    centos)
+      [[ -z "$OS_VER" ]] && return 0
+      [[ "$major" =~ ^[0-9]+$ ]] && (( major >= 9 )) && { os_type="rhel"; return 0; }
+      echo "$OS_LABEL — нужнен Centos 9 или новее"
+      ;;
+    *) echo "$OS_LABEL — поддерживаются только Ubuntu 24.04+ / Debian 12+ / Almalinux 9+ / Rocky 9+ / Centos 9+." ;;
+  esac
+  if [[ "$os_type" == "rhel" ]]; then
+      SRC_DIR="/usr/src"
+      #BASE_PKGS="amneziawg-dkms gcc make git tar gzip which curl pkg-config python3 python3-venv python3-pip golang-go"
+      #setup_tmp="${SELF_DIR}/${mod_repo}-${mod_tmp_ver}"
+  else
+      SRC_DIR="${SRC_DIR:-/usr/local/src}"
+      #BASE_PKGS="dkms make curl ca-certificates iproute2 iptables python3 python3-venv python3-pip golang-go"
+  fi
+  return 1
 }
 
 # ── Пакеты ────────────────────────────────────────────────
@@ -1151,9 +950,9 @@ apt_install() {
   export DEBIAN_FRONTEND=noninteractive
   APT_LAST_OUTPUT=$(apt-get install -y -q "$@" 2>&1) || rc=$?
   (( rc == 0 )) && return 0
-  apt-get update -q >/dev/null 2>&1 || true
+  pm update -q >/dev/null 2>&1 || true
   rc=0
-  APT_LAST_OUTPUT=$(apt-get install -y -q "$@" 2>&1) || rc=$?
+  APT_LAST_OUTPUT=$(pm install -y -q "$@" 2>&1) || rc=$?
   return "$rc"
 }
 
@@ -1180,6 +979,7 @@ need_cmds() {
 # у которых точный пакет уже убран из зеркала.
 headers_candidates() {
   local k="$1" arch flavor
+if [[ "$os_type" == "rhel" ]]; then
   echo "linux-headers-$k"
   arch=$(dpkg --print-architecture 2>/dev/null || echo amd64)
   os_detect
@@ -1191,26 +991,31 @@ headers_candidates() {
     [[ "$flavor" =~ ^[a-z]+$ ]] && echo "linux-headers-$flavor"
     echo "linux-headers-generic"
   fi
+fi
 }
 
 # Ставит заголовки под ядро $1. 0 — каталог build для него появился.
 ensure_headers() {
   local k="$1" pkg
+if [[ "$os_type" == "deb" ]]; then
   [[ -d "$KMODS_DIR/$k/build" ]] && return 0
   while read -r pkg; do
     apt_install "$pkg" >/dev/null 2>&1 || continue
     [[ -d "$KMODS_DIR/$k/build" ]] && return 0
   done < <(headers_candidates "$k")
   [[ -d "$KMODS_DIR/$k/build" ]]
+fi
 }
 
 # Установленные ядра (есть vmlinuz), от старых к новым — по версии, не по алфавиту.
 installed_kernels() {
   local k
+if [[ "$os_type" == "rhel" ]]; then
   for k in "$KMODS_DIR"/*/; do
     k=${k%/}; k=${k##*/}
     [[ -e "/boot/vmlinuz-$k" ]] && echo "$k"
   done | sort -V
+fi
 }
 
 secure_boot_on() {
@@ -1244,14 +1049,14 @@ _api_ro_prefetch() {  # units|markers|kernel|clients|wgobf...
   return 0
 }
 
+# "$SMTPBLOCK_UNIT"  "$VKBLOCK_UNIT"
 _ua_prefetch() {  # → _UA_MEMO по службам awg2 (один systemctl)
   local i units=() states=()
   [[ -n "${API_RO:-}" ]] || return 0
   (( ${#_UA_MEMO[@]} )) && return 0
   units=("$BOT_UNIT" "$WEB_UNIT" "$XRAY_UNIT" "$XRAY_ROUTING_UNIT" "$XRAY_TUN_UNIT" "$T2S_UNIT" "$EXITS_UNIT"
          "$EXITS_HEALTH_UNIT" "$EXITS_HEALTH_TIMER" "$DNS_UNIT" "$DNS_SOCKET" "$WGOBF_UNIT" awg-warp-healthcheck.timer
-         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$VKBLOCK_UNIT" "$RUBLOCK_UNIT" "$SMTPBLOCK_UNIT"
-         "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
+         awg-dns-healthcheck.timer "$ANTISCAN_UNIT" "$RUBLOCK_UNIT" "$RUDIRECT_UNIT" "$TUNFAIL_UNIT")
   mapfile -t states < <(systemctl is-active "${units[@]}" 2>/dev/null)
   (( ${#states[@]} == ${#units[@]} )) || return 0
   for i in "${!units[@]}"; do _UA_MEMO[${units[$i]}]="${states[$i]}"; done
@@ -3504,7 +3309,6 @@ if [[ "os_type" == "deb" ]]; then
     tools_install_tag "$tag" || return 1
   fi
 else
-  run_step "Обновление списка пакетов" dnf check-updates || return 1
   if ask_yes "  Обновить пакеты системы (dnf upgrade)? [Y/n]: " y; then
     run_step "Обновление системы" dnf upgrade -y || warn "dnf upgrade с ошибкой — продолжаю"
   fi
@@ -3514,7 +3318,6 @@ else
     run_step "Пакеты (${#BASE_PKGS[@]})" install_dnf_pkgs "${BASE_PKGS[@]}" || return 1
   fi
 fi
-
   modprobe "$MOD_NAME" 2>/dev/null || true
   mod_autoload
   if ask_yes "  Включить ip_forward? [y/N]: " n; then
@@ -25501,5 +25304,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=03b3f164391ba3f1
+_BUILD_SUM=f55fe6a468ab3cb0
 main "$@"
