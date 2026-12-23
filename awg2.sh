@@ -2819,8 +2819,9 @@ do_components_menu() {
     echo -e "  ${C}6)${N} Откат модуля из резервной копии"
     echo -e "  ${C}7)${N} Проверить обновления сейчас"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     echo ""
-    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0
+    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0 "q"
     case "$c" in
       1) mod_update_flow || true ;;
       2) t=$(mod_pick_tag) && { mod_update_flow "$t" || true; } ;;
@@ -2831,6 +2832,7 @@ do_components_menu() {
       7) if upstream_refresh; then ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)"
          else err "github.com недоступен"; fi ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -5024,7 +5026,8 @@ do_clients_menu() {
     echo -e "  ${C}11)${N} Перевыпустить конфиг ${D}— новый ключ; перенесённым из Amnezia — конфиг и QR${N}"
     echo -e "  ${C}12)${N} Вход клиента ${D}— напрямую или через точку входа (каскад)${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-12]: ${N}" 0 12 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-12]: ${N}" 0 12 0 "q"
     case "$c" in
       1) do_add_client || true ;;     6) do_bulk_add || true ;;
       2) do_list_clients || true ;;   7) do_expire_menu || true ;;
@@ -5033,6 +5036,7 @@ do_clients_menu() {
       5) do_rename_client || true ;;  10) do_delete_client || true ;;
       11) do_reissue_client || true ;;  12) do_client_entry || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -5417,7 +5421,8 @@ do_entries_menu() {
     echo -e "  ${R}7)${N} Удалить"
     [[ -n "$(public_ip6)" ]] && echo -e "  ${G}8)${N} IPv6 этого сервера ${D}— $(public_ip6)${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0 "q"
     case "$c" in
       1) read_line n "${C}  Название (например, Каскад NL): ${N}"
          [[ -n "$n" ]] || continue
@@ -5437,6 +5442,7 @@ do_entries_menu() {
          ask_yes "  Удалить «$CHOSEN»? Его клиенты перейдут на «напрямую» [y/N]: " n && { entry_del "$CHOSEN" || true; } ;;
       8) entry_add_ipv6 || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -5790,7 +5796,8 @@ do_expire_menu() {
     echo -e "  ${R}7)${N} Удалить с истёкшим сроком"
     echo -e "  ${C}8)${N} Скорость клиента"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0 "q"
     case "$c" in
       1) _pick_client || continue
          name="${CHOSEN%%$'\t'*}"
@@ -5822,6 +5829,7 @@ do_expire_menu() {
          ans=$(_ask_speed)
          [[ -n "$ans" ]] && { client_speed_set "$name" "$ans" || true; } ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
   done
 }
@@ -6527,7 +6535,8 @@ do_tunnels_menu() {
     echo -e "  ${C}8)${N} Если туннель упал   $(tunfail_any_block && echo -e "${Y}● где-то «блокировать»${N}" || echo -e "${D}○ напрямую (как было)${N}")"
     echo -e "  ${R}9)${N} Аварийный сброс ${D}— все клиенты напрямую${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "q"
     case "$c" in
       1) do_warp_menu || true ;;
       2) do_xray_menu || true ;;
@@ -6539,6 +6548,7 @@ do_tunnels_menu() {
       8) do_tunfail_menu || true ;;
       9) tunnels_panic_reset || true; pause ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
   done
 }
@@ -7574,7 +7584,8 @@ do_warp_menu() {
     echo -e "  ${C}b)${N} Сменить бэкенд (wg ↔ usque)"
     echo -e "  ${R}d)${N} Удалить WARP"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d|o|a"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d|o|a|q"
     case "$c" in
       1) if [[ "$be" == wg ]]; then warp_wg_install || true; else warp_usque_install || true; fi ;;
       2) warp_up || true ;;
@@ -7590,6 +7601,7 @@ do_warp_menu() {
       b) warp_switch_backend || true ;;
       d) warp_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -7984,7 +7996,8 @@ do_dns_menu() {
     echo -e "  ${C}4)${N} Резолверы"
     echo -e "  ${R}5)${N} Выключить"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0 "q"
     case "$c" in
       1) dns_install || true ;;
       2) dns_restart || true ;;
@@ -7992,6 +8005,7 @@ do_dns_menu() {
       4) dns_change_upstream || true ;;
       5) dns_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -8297,7 +8311,8 @@ do_cascade_menu() {
     echo -e "  ${Y}8)${N} Удалить все правила"
     echo -e "  ${R}d)${N} Удалить каскад полностью"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d|q"
     case "$c" in
       1) cascade_add same || true ;;
       2) cascade_add custom || true ;;
@@ -8309,6 +8324,7 @@ do_cascade_menu() {
       8) cascade_flush || true ;;
       d) cascade_uninstall || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -9416,6 +9432,7 @@ do_xray_menu() {
     echo -e "  ${C}r)${N} РФ-сайты напрямую $(xray_ru_on && echo -e "${G}● вкл${N}" || echo -e "${D}○ выкл${N}")"
     echo -e "  ${R}d)${N} Удалить Xray"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор: ${N}" 0 9 0 "r|d|m|o|s"
     case "$c" in
       1) xray_install || true ;;
@@ -9433,6 +9450,7 @@ do_xray_menu() {
       r) xray_ru_toggle || true ;;
       d) xray_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -9571,7 +9589,8 @@ do_tun2socks_menu() {
     echo -e "  ${C}3)${N} Журнал"
     echo -e "  ${R}d)${N} Удалить"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d|q"
     case "$c" in
       1) echo -e "  ${D}Адрес SOCKS5-прокси, например 127.0.0.1:1080 или 5.6.7.8:1080${N}"
          read_line p "${C}  IP:ПОРТ${saved:+ (Enter = $saved)}: ${N}"
@@ -9580,6 +9599,7 @@ do_tun2socks_menu() {
       3) journalctl -u "$T2S_UNIT" -n 50 --no-pager 2>/dev/null || true ;;
       d) t2s_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -10426,7 +10446,8 @@ do_exits_menu() {
     echo -e "  ${C}5)${N} Балансировка"
     echo -e "  ${C}6)${N} Клиенты"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0 "q"
     case "$c" in
       1) exits_add || true ;;
       2) exits_list ;;
@@ -10435,6 +10456,7 @@ do_exits_menu() {
       5) exits_balancer_menu || true ;;
       6) exits_peers_menu; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -12417,6 +12439,7 @@ do_wgobf_menu() {
     echo -e "  ${C}10)${N} Профили обфускации ${D}— MEDIA, obfuscate-bytes, свои порты${N}"
     echo -e "  ${R}11)${N} Удалить WG + обфускатор"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор [0-11]: ${N}" 0 11 0
     case "$c" in
       1) read_line name "${C}  Имя клиента: ${N}"
@@ -12435,6 +12458,7 @@ do_wgobf_menu() {
       10) wgobf_presets_menu || true; continue ;;
       11) wgobf_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -14248,7 +14272,8 @@ do_bot_menu() {
       echo -e "  ${D}Клиенты, сроки, туннели и статус из Telegram.${N}"
       echo -e "  ${C}1)${N} Установить бота"
       echo -e "  ${W}0)${N} ← Назад"
-      read_choice c "${C}  Выбор [0-1]: ${N}" 0 1 0
+      echo -e "  ${R}q)${N} ← Выход"
+      read_choice c "${C}  Выбор [0-1]: ${N}" 0 1 0 "q"
     fi
     case "$c" in
       1) bot_install || warn "Установщик завершился с ошибкой" ;;
@@ -14260,6 +14285,7 @@ do_bot_menu() {
       7) bot_uninstall || true ;;
       8) do_webapp_menu || true; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -14826,7 +14852,8 @@ do_web_menu() {
     echo -e "  ${C}u)${N} Обновить код панели ${D}— из архива или канала${N}"
     echo -e "  ${R}d)${N} Удалить веб-панель"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "a|s|u|d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "a|s|u|d|q"
     case "$c" in
       1) web_restart || true ;;
       2) web_ask_password && web_conf_set WEB_PASS "$WEB_NEW_HASH" && web_restart \
@@ -14847,6 +14874,7 @@ do_web_menu() {
       u) web_code_install && web_restart || true ;;
       d) web_remove; return 0 ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -15459,7 +15487,8 @@ do_antiscan_menu() {
     echo -e "  ${C}4)${N} Исключения — добавить адрес"
     echo -e "  ${C}5)${N} Исключения — убрать адрес"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0 "q"
     case "$c" in
       1) if antiscan_on; then antiscan_disable
          else
@@ -15480,6 +15509,7 @@ do_antiscan_menu() {
          read_line v "${C}  Какой убрать: ${N}"
          [[ -n "$v" ]] && { antiscan_allow del "$v" || true; } ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -16909,7 +16939,8 @@ do_rudirect_menu() {
     if rudirect_tg_on; then echo -e "  ${C}7)${N} Telegram — снова через туннель"
     else echo -e "  ${C}7)${N} Telegram напрямую ${D}— если через туннель Telegram висит на «Соединение…»${N}"; fi
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0 "q"
     case "$c" in
       1) if rudirect_on; then rudirect_disable
          else
@@ -16924,6 +16955,7 @@ do_rudirect_menu() {
       6) tail -n 40 "$RUDIRECT_LOG" 2>/dev/null || info "Журнал пуст" ;;
       7) if rudirect_tg_on; then rudirect_tg_set off || true; else rudirect_tg_set on || true; fi ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -17157,11 +17189,13 @@ do_tunfail_menu() {
     echo -e "  ${C}a)${N} Всем — напрямую ${D}(как было)${N}"
     echo -e "  ${C}l)${N} Журнал"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Номер — переключить: ${N}" 0 4 0 "a|l"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Номер — переключить: ${N}" 0 4 0 "a|l|q"
     case "$c" in
       0) return 0 ;;
       a) tunfail_set all direct || true ;;
       l) tail -n 40 "$TUNFAIL_LOG" 2>/dev/null || info "Журнал пуст" ;;
+      q) exit 0 ;;
       *) IFS=$'\t' read -r n _ mode en up _ <<< "${rows[$((c - 1))]}"
          if [[ "$mode" == block ]]; then tunfail_set "$n" direct || true
          elif (( en && ! up )); then
@@ -17259,7 +17293,7 @@ do_uninstall() {
   hdr "Удаление AWG Toolza"
   warn "Будет удалено:"
   echo -e "  ${R}—${N} сервер ${AWG_IF}, его клиенты и автозапуск"
-  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
+#  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
   echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
   echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"
   bot_installed && echo -e "  ${R}—${N} Telegram-бот ${D}(спрошу отдельно)${N}"
@@ -17317,15 +17351,15 @@ uninstall_all() {
   info "Туннели..."
   tunnels_remove_all
   info "Модуль ядра и утилиты..."
-  kfix_remove
-  if command -v dkms &>/dev/null; then
-    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
-      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
-    done
-  fi
-  rmmod "$MOD_NAME" &>/dev/null || true
-  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
-  depmod -a &>/dev/null || true
+#  kfix_remove
+#  if command -v dkms &>/dev/null; then
+#    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
+#      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
+#    done
+#  fi
+#  rmmod "$MOD_NAME" &>/dev/null || true
+#  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
+#  depmod -a &>/dev/null || true
   # shellcheck disable=SC2046  # список путей — словами
   rm -f $(_tools_files)
   apt-get remove -y -q amneziawg amneziawg-tools &>/dev/null || true
@@ -17376,11 +17410,13 @@ do_danger_menu() {
     echo -e "  ${R}2)${N} Удалить всё"
     echo -e "  ${D}Сброс сервера с пересозданием — Сервер → Сбросить сервер${N}"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
     case "$c" in
       1) do_clean_clients || true ;;
       2) do_uninstall || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -17549,7 +17585,8 @@ do_diag_menu() {
     echo -e "  ${C}5)${N} Модуль ядра и утилиты ${D}— подробный отчёт${N}"
     echo -e "  ${C}6)${N} Куда идёт адрес ${D}— туннель, нода или напрямую для клиента${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0 "q"
     case "$c" in
       1) do_status ;;
       2) do_check_domains || true ;;
@@ -17558,6 +17595,7 @@ do_diag_menu() {
       5) components_report || true ;;
       6) do_diag_route || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -17706,7 +17744,8 @@ do_server_menu() {
     echo -e "  ${C}12)${N} РФ мимо VPN ${D}— $(rublock_on && echo "включено" || echo "клиенты VPN не ходят в сети России")${N}"
     echo -e "  ${C}13)${N} Почта: порт 25 ${D}— $(smtpblock_on && echo "закрыт для клиентов" || echo "открыт для клиентов")${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0 "q"
     case "$c" in
       1) do_install || true ;;
       2) do_create_server || true ;;
@@ -17722,6 +17761,7 @@ do_server_menu() {
       12) do_rublock_menu || true; continue ;;
       13) do_smtpblock_menu || true; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -17736,12 +17776,14 @@ do_backup_menu() {
     echo -e "  ${C}2)${N} Восстановить"
     echo -e "  ${C}3)${N} Пароль бэкапов ${D}— $(backup_key_on && echo "задан" || echo "файлы с сервера без шифрования")${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0 "q"
     case "$c" in
       1) do_backup || true ;;
       2) do_restore || true ;;
       3) do_backup_key || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -17787,7 +17829,7 @@ main_menu() {
       8) do_update_menu ;;
       9) do_wgobf_menu ;;
       w) do_web_menu ;;
-      0) echo -e "\n  ${G}В путь!${N} ${D}t.me/awgToolza${N}\n"; return 0 ;;
+      0) echo -e "\n"; return 0 ;;
     esac
   done
 }
@@ -25906,5 +25948,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=f48b6f8c59a3935e
+_BUILD_SUM=b459281ad4ac4b0d
 main "$@"

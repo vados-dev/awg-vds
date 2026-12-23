@@ -604,7 +604,8 @@ do_antiscan_menu() {
     echo -e "  ${C}4)${N} Исключения — добавить адрес"
     echo -e "  ${C}5)${N} Исключения — убрать адрес"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0 "q"
     case "$c" in
       1) if antiscan_on; then antiscan_disable
          else
@@ -625,6 +626,7 @@ do_antiscan_menu() {
          read_line v "${C}  Какой убрать: ${N}"
          [[ -n "$v" ]] && { antiscan_allow del "$v" || true; } ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

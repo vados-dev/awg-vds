@@ -297,7 +297,8 @@ do_cascade_menu() {
     echo -e "  ${Y}8)${N} Удалить все правила"
     echo -e "  ${R}d)${N} Удалить каскад полностью"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 8 0 "d|q"
     case "$c" in
       1) cascade_add same || true ;;
       2) cascade_add custom || true ;;
@@ -309,6 +310,7 @@ do_cascade_menu() {
       8) cascade_flush || true ;;
       d) cascade_uninstall || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

@@ -451,7 +451,8 @@ do_tunnels_menu() {
     echo -e "  ${C}8)${N} Если туннель упал   $(tunfail_any_block && echo -e "${Y}● где-то «блокировать»${N}" || echo -e "${D}○ напрямую (как было)${N}")"
     echo -e "  ${R}9)${N} Аварийный сброс ${D}— все клиенты напрямую${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "q"
     case "$c" in
       1) do_warp_menu || true ;;
       2) do_xray_menu || true ;;
@@ -463,6 +464,7 @@ do_tunnels_menu() {
       8) do_tunfail_menu || true ;;
       9) tunnels_panic_reset || true; pause ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
   done
 }

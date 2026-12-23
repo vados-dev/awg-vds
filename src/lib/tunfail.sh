@@ -225,11 +225,13 @@ do_tunfail_menu() {
     echo -e "  ${C}a)${N} Всем — напрямую ${D}(как было)${N}"
     echo -e "  ${C}l)${N} Журнал"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Номер — переключить: ${N}" 0 4 0 "a|l"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Номер — переключить: ${N}" 0 4 0 "a|l|q"
     case "$c" in
       0) return 0 ;;
       a) tunfail_set all direct || true ;;
       l) tail -n 40 "$TUNFAIL_LOG" 2>/dev/null || info "Журнал пуст" ;;
+      q) exit 0 ;;
       *) IFS=$'\t' read -r n _ mode en up _ <<< "${rows[$((c - 1))]}"
          if [[ "$mode" == block ]]; then tunfail_set "$n" direct || true
          elif (( en && ! up )); then

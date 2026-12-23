@@ -815,8 +815,9 @@ do_components_menu() {
     echo -e "  ${C}6)${N} Откат модуля из резервной копии"
     echo -e "  ${C}7)${N} Проверить обновления сейчас"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     echo ""
-    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0
+    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0 "q"
     case "$c" in
       1) mod_update_flow || true ;;
       2) t=$(mod_pick_tag) && { mod_update_flow "$t" || true; } ;;
@@ -827,6 +828,7 @@ do_components_menu() {
       7) if upstream_refresh; then ok "Модуль: $(upstream_latest mod), tools: $(upstream_latest tools)"
          else err "github.com недоступен"; fi ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

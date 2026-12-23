@@ -386,7 +386,8 @@ do_dns_menu() {
     echo -e "  ${C}4)${N} Резолверы"
     echo -e "  ${R}5)${N} Выключить"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-5]: ${N}" 0 5 0 "q"
     case "$c" in
       1) dns_install || true ;;
       2) dns_restart || true ;;
@@ -394,6 +395,7 @@ do_dns_menu() {
       4) dns_change_upstream || true ;;
       5) dns_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

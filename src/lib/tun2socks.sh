@@ -130,7 +130,8 @@ do_tun2socks_menu() {
     echo -e "  ${C}3)${N} Журнал"
     echo -e "  ${R}d)${N} Удалить"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 3 0 "d|q"
     case "$c" in
       1) echo -e "  ${D}Адрес SOCKS5-прокси, например 127.0.0.1:1080 или 5.6.7.8:1080${N}"
          read_line p "${C}  IP:ПОРТ${saved:+ (Enter = $saved)}: ${N}"
@@ -139,6 +140,7 @@ do_tun2socks_menu() {
       3) journalctl -u "$T2S_UNIT" -n 50 --no-pager 2>/dev/null || true ;;
       d) t2s_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

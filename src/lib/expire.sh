@@ -334,7 +334,8 @@ do_expire_menu() {
     echo -e "  ${R}7)${N} Удалить с истёкшим сроком"
     echo -e "  ${C}8)${N} Скорость клиента"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0 "q"
     case "$c" in
       1) _pick_client || continue
          name="${CHOSEN%%$'\t'*}"
@@ -366,6 +367,7 @@ do_expire_menu() {
          ans=$(_ask_speed)
          [[ -n "$ans" ]] && { client_speed_set "$name" "$ans" || true; } ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
   done
 }

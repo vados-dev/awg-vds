@@ -558,7 +558,8 @@ do_web_menu() {
     echo -e "  ${C}u)${N} Обновить код панели ${D}— из архива или канала${N}"
     echo -e "  ${R}d)${N} Удалить веб-панель"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "a|s|u|d"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "a|s|u|d|q"
     case "$c" in
       1) web_restart || true ;;
       2) web_ask_password && web_conf_set WEB_PASS "$WEB_NEW_HASH" && web_restart \
@@ -579,6 +580,7 @@ do_web_menu() {
       u) web_code_install && web_restart || true ;;
       d) web_remove; return 0 ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

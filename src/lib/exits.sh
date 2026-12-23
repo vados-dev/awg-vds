@@ -838,7 +838,8 @@ do_exits_menu() {
     echo -e "  ${C}5)${N} Балансировка"
     echo -e "  ${C}6)${N} Клиенты"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0 "q"
     case "$c" in
       1) exits_add || true ;;
       2) exits_list ;;
@@ -847,6 +848,7 @@ do_exits_menu() {
       5) exits_balancer_menu || true ;;
       6) exits_peers_menu; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

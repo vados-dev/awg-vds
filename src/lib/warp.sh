@@ -1028,7 +1028,8 @@ do_warp_menu() {
     echo -e "  ${C}b)${N} Сменить бэкенд (wg ↔ usque)"
     echo -e "  ${R}d)${N} Удалить WARP"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d|o|a"
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор: ${N}" 0 9 0 "b|d|o|a|q"
     case "$c" in
       1) if [[ "$be" == wg ]]; then warp_wg_install || true; else warp_usque_install || true; fi ;;
       2) warp_up || true ;;
@@ -1044,6 +1045,7 @@ do_warp_menu() {
       b) warp_switch_backend || true ;;
       d) warp_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

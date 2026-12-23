@@ -527,7 +527,8 @@ do_rudirect_menu() {
     if rudirect_tg_on; then echo -e "  ${C}7)${N} Telegram — снова через туннель"
     else echo -e "  ${C}7)${N} Telegram напрямую ${D}— если через туннель Telegram висит на «Соединение…»${N}"; fi
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-7]: ${N}" 0 7 0 "q"
     case "$c" in
       1) if rudirect_on; then rudirect_disable
          else
@@ -542,6 +543,7 @@ do_rudirect_menu() {
       6) tail -n 40 "$RUDIRECT_LOG" 2>/dev/null || info "Журнал пуст" ;;
       7) if rudirect_tg_on; then rudirect_tg_set off || true; else rudirect_tg_set on || true; fi ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

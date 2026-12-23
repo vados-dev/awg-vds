@@ -1099,6 +1099,7 @@ do_xray_menu() {
     echo -e "  ${C}r)${N} РФ-сайты напрямую $(xray_ru_on && echo -e "${G}● вкл${N}" || echo -e "${D}○ выкл${N}")"
     echo -e "  ${R}d)${N} Удалить Xray"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор: ${N}" 0 9 0 "r|d|m|o|s"
     case "$c" in
       1) xray_install || true ;;
@@ -1116,6 +1117,7 @@ do_xray_menu() {
       r) xray_ru_toggle || true ;;
       d) xray_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

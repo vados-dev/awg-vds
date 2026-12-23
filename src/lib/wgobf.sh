@@ -1974,6 +1974,7 @@ do_wgobf_menu() {
     echo -e "  ${C}10)${N} Профили обфускации ${D}— MEDIA, obfuscate-bytes, свои порты${N}"
     echo -e "  ${R}11)${N} Удалить WG + обфускатор"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор [0-11]: ${N}" 0 11 0
     case "$c" in
       1) read_line name "${C}  Имя клиента: ${N}"
@@ -1992,6 +1993,7 @@ do_wgobf_menu() {
       10) wgobf_presets_menu || true; continue ;;
       11) wgobf_remove || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

@@ -376,7 +376,8 @@ do_entries_menu() {
     echo -e "  ${R}7)${N} Удалить"
     [[ -n "$(public_ip6)" ]] && echo -e "  ${G}8)${N} IPv6 этого сервера ${D}— $(public_ip6)${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-8]: ${N}" 0 8 0 "q"
     case "$c" in
       1) read_line n "${C}  Название (например, Каскад NL): ${N}"
          [[ -n "$n" ]] || continue
@@ -396,6 +397,7 @@ do_entries_menu() {
          ask_yes "  Удалить «$CHOSEN»? Его клиенты перейдут на «напрямую» [y/N]: " n && { entry_del "$CHOSEN" || true; } ;;
       8) entry_add_ipv6 || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

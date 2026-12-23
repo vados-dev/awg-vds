@@ -82,7 +82,7 @@ do_uninstall() {
   hdr "Удаление AWG Toolza"
   warn "Будет удалено:"
   echo -e "  ${R}—${N} сервер ${AWG_IF}, его клиенты и автозапуск"
-  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
+#  echo -e "  ${R}—${N} модуль ядра (DKMS) и утилиты awg / awg-quick"
   echo -e "  ${R}—${N} туннели: WARP, Xray, tun2socks, exit-ноды, каскад, шифрованный DNS"
   echo -e "  ${R}—${N} таймер сроков клиентов, правила UFW с меткой AmneziaWG"
   bot_installed && echo -e "  ${R}—${N} Telegram-бот ${D}(спрошу отдельно)${N}"
@@ -140,15 +140,15 @@ uninstall_all() {
   info "Туннели..."
   tunnels_remove_all
   info "Модуль ядра и утилиты..."
-  kfix_remove
-  if command -v dkms &>/dev/null; then
-    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
-      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
-    done
-  fi
-  rmmod "$MOD_NAME" &>/dev/null || true
-  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
-  depmod -a &>/dev/null || true
+#  kfix_remove
+#  if command -v dkms &>/dev/null; then
+#    for v in $(dkms status "$MOD_NAME" 2>/dev/null | sed -n "s#^$MOD_NAME/\([^,:]*\).*#\1#p" | sort -u); do
+#      dkms remove -m "$MOD_NAME" -v "$v" --all &>/dev/null || true
+#    done
+#  fi
+#  rmmod "$MOD_NAME" &>/dev/null || true
+#  rm -rf /usr/src/"$MOD_NAME"-* /var/lib/dkms/"$MOD_NAME" "$MOD_BACKUP_DIR" "$MODULES_LOAD_FILE" "$SYSCTL_FORWARD_FILE"
+#  depmod -a &>/dev/null || true
   # shellcheck disable=SC2046  # список путей — словами
   rm -f $(_tools_files)
   apt-get remove -y -q amneziawg amneziawg-tools &>/dev/null || true
@@ -199,11 +199,13 @@ do_danger_menu() {
     echo -e "  ${R}2)${N} Удалить всё"
     echo -e "  ${D}Сброс сервера с пересозданием — Сервер → Сбросить сервер${N}"
     echo -e "  ${W}0)${N} ← Назад"
+    echo -e "  ${R}q)${N} ← Выход"
     read_choice c "${C}  Выбор [0-2]: ${N}" 0 2 0
     case "$c" in
       1) do_clean_clients || true ;;
       2) do_uninstall || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

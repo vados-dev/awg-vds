@@ -160,7 +160,8 @@ do_diag_menu() {
     echo -e "  ${C}5)${N} Модуль ядра и утилиты ${D}— подробный отчёт${N}"
     echo -e "  ${C}6)${N} Куда идёт адрес ${D}— туннель, нода или напрямую для клиента${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-6]: ${N}" 0 6 0 "q"
     case "$c" in
       1) do_status ;;
       2) do_check_domains || true ;;
@@ -169,6 +170,7 @@ do_diag_menu() {
       5) components_report || true ;;
       6) do_diag_route || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

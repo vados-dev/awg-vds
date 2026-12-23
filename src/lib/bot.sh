@@ -389,7 +389,8 @@ do_bot_menu() {
       echo -e "  ${D}Клиенты, сроки, туннели и статус из Telegram.${N}"
       echo -e "  ${C}1)${N} Установить бота"
       echo -e "  ${W}0)${N} ← Назад"
-      read_choice c "${C}  Выбор [0-1]: ${N}" 0 1 0
+      echo -e "  ${R}q)${N} ← Выход"
+      read_choice c "${C}  Выбор [0-1]: ${N}" 0 1 0 "q"
     fi
     case "$c" in
       1) bot_install || warn "Установщик завершился с ошибкой" ;;
@@ -401,6 +402,7 @@ do_bot_menu() {
       7) bot_uninstall || true ;;
       8) do_webapp_menu || true; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

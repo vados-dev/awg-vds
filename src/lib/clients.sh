@@ -567,7 +567,8 @@ do_clients_menu() {
     echo -e "  ${C}11)${N} Перевыпустить конфиг ${D}— новый ключ; перенесённым из Amnezia — конфиг и QR${N}"
     echo -e "  ${C}12)${N} Вход клиента ${D}— напрямую или через точку входа (каскад)${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-12]: ${N}" 0 12 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-12]: ${N}" 0 12 0 "q"
     case "$c" in
       1) do_add_client || true ;;     6) do_bulk_add || true ;;
       2) do_list_clients || true ;;   7) do_expire_menu || true ;;
@@ -576,6 +577,7 @@ do_clients_menu() {
       5) do_rename_client || true ;;  10) do_delete_client || true ;;
       11) do_reissue_client || true ;;  12) do_client_entry || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done

@@ -44,7 +44,8 @@ do_server_menu() {
     echo -e "  ${C}12)${N} РФ мимо VPN ${D}— $(rublock_on && echo "включено" || echo "клиенты VPN не ходят в сети России")${N}"
     echo -e "  ${C}13)${N} Почта: порт 25 ${D}— $(smtpblock_on && echo "закрыт для клиентов" || echo "открыт для клиентов")${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-13]: ${N}" 0 13 0 "q"
     case "$c" in
       1) do_install || true ;;
       2) do_create_server || true ;;
@@ -60,6 +61,7 @@ do_server_menu() {
       12) do_rublock_menu || true; continue ;;
       13) do_smtpblock_menu || true; continue ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -74,12 +76,14 @@ do_backup_menu() {
     echo -e "  ${C}2)${N} Восстановить"
     echo -e "  ${C}3)${N} Пароль бэкапов ${D}— $(backup_key_on && echo "задан" || echo "файлы с сервера без шифрования")${N}"
     echo -e "  ${W}0)${N} ← Назад"
-    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0
+    echo -e "  ${R}q)${N} ← Выход"
+    read_choice c "${C}  Выбор [0-3]: ${N}" 0 3 0 "q"
     case "$c" in
       1) do_backup || true ;;
       2) do_restore || true ;;
       3) do_backup_key || true ;;
       0) return 0 ;;
+      q) exit 0 ;;
     esac
     pause
   done
@@ -125,7 +129,7 @@ main_menu() {
       8) do_update_menu ;;
       9) do_wgobf_menu ;;
       w) do_web_menu ;;
-      0) echo -e "\n  ${G}В путь!${N} ${D}t.me/awgToolza${N}\n"; return 0 ;;
+      0) echo -e "\n"; return 0 ;;
     esac
   done
 }
