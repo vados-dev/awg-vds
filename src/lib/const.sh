@@ -10,6 +10,8 @@ SCRIPT_PATH="/usr/local/bin/awg2"
 STATE_DIR="/var/lib/awg-vds"
 LOG_FILE="/var/log/awg-vds-manager.log"
 INSTALL_LOG="/var/log/awg-vds-install.log"
+HOME_CONF="${HOME}/.config"
+HOME_LOCAL="${HOME}/.local"
 
 # ── AmneziaWG ─────────────────────────────────────────────
 AWG_DIR="/etc/amnezia/amneziawg"
@@ -236,13 +238,14 @@ WGOBF_PRESETS_MAX=8            # профилей сверх основного
 WGOBF_BUNDLE_V=3               # формат комплекта клиента: старее — пересобирается при показе
 
 # ── Telegram-бот ──────────────────────────────────────────
-BOT_CONF="/etc/awg-bot.conf"
+
+BOT_CONF="${HOME_CONF}/awg-bot/awg-bot.conf"
 BOT_ADMINS="/var/lib/awg-bot/admins.json"   # приглашённые админы (ведёт бот)
-BOT_DIR="/opt/awg-bot"
+BOT_DIR="${HOME_LOCAL}/awg-bot"
 BOT_UNIT="awg-bot.service"
 # Веб-панель (awgbot.web): конфиг с хешем пароля, журнал входов, самоподписанный сертификат
-WEB_DIR="${VPN_CONFIGS}/awg-web"
-WEB_CONF="${WEB_DIR}/awg-web.conf"
+WEB_DIR="${HOME_LOCAL}/awg-web"
+WEB_CONF="${HOME_CONF}/awg-web.conf"
 WEB_UNIT="awg-web.service"
 WEB_LOG="/var/log/awg-web.log"
 WEB_FW_SCRIPT="/usr/local/bin/awg2-web-fw"   # правило доступа к порту панели (по адресам / через VPN)
