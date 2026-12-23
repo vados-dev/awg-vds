@@ -2038,7 +2038,7 @@ mod_tag() {
   t=$(tr -d '[:space:]' 2>/dev/null < "$MOD_TAG_FILE" || true)
   if [[ -n "$t" ]]; then echo "$t"; return 0; fi
   t=$(mod_src_fingerprint)
-  [[ -n "$t" ]] && echo "≈$t"
+  [[ -z "$t" ]] && echo "$MOD_DKMS_VER"
   return 0
 }
 
@@ -25948,5 +25948,5 @@ if __name__ == "__main__":
     main()
 __AWG2_PY_HELPER__
 
-_BUILD_SUM=b459281ad4ac4b0d
+_BUILD_SUM=38ae2486d8b5ae33
 main "$@"

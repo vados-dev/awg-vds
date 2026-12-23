@@ -34,7 +34,7 @@ mod_tag() {
   t=$(tr -d '[:space:]' 2>/dev/null < "$MOD_TAG_FILE" || true)
   if [[ -n "$t" ]]; then echo "$t"; return 0; fi
   t=$(mod_src_fingerprint)
-  [[ -n "$t" ]] && echo "≈$t"
+  [[ -z "$t" ]] && echo "$MOD_DKMS_VER"
   return 0
 }
 
